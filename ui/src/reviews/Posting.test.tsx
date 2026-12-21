@@ -306,7 +306,25 @@ test('a refused post says why and reads the review again', async () => {
   fireEvent.click(button('Post review'));
 
   await waitFor(() => expect(screen.getByRole('article')).toHaveTextContent('Posting ·'));
-  expect(screen.getByRole('alert')).toHaveTextContent('the review is already being posted');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Not posted: the review is already being posted',
+  );
+});
+
+test('a refused post is dropped once a refresh shows another state', async () => {
+  let lists = 0;
+  draftWith({
+    list_reviews: () => page([review((lists += 1) < 3 ? {} : { status: 'posted' })]),
+    post_review: refuse('no GitHub token is saved'),
+  });
+  await openDraft();
+  fireEvent.click(button('Post review'));
+  await screen.findByRole('alert');
+  await waitFor(() => expect(lists).toBe(2));
+
+  fireEvent.click(button('Refresh reviews'));
+
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
 });
 
 test('an old post result is dropped once a refresh shows another state', async () => {
