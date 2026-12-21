@@ -17,7 +17,7 @@ use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::Review;
 use crate::platform::port::ai_provider::{AiProvider, ToolCall, ToolSpec};
 use crate::platform::port::code_host::{
-    Account, CodeHost, CodeHostError, CommentKind, Commit, RepoName,
+    Account, CodeHost, CodeHostError, CommentKind, Commit, RepoName, ReviewComment,
 };
 use crate::platform::port::code_reader::{CodeReader, CodeReaderError, CommitId, RemoteRepository};
 use crate::platform::port::lesson_store::LessonStore;
@@ -130,6 +130,40 @@ impl Posted {
         }
         posted.pulls.truncate(PULLS_PER_SCAN);
         posted
+    }
+}
+
+struct Writers<'a> {
+    host: &'a dyn CodeHost,
+    token: &'a SecretString,
+    repo: RepoName,
+    known: HashMap<String, bool>,
+}
+
+impl Writers<'_> {
+    async fn include(&mut self, login: &str) -> Result<bool, CodeHostError> {
+        if let Some(writes) = self.known.get(login) {
+            return Ok(*writes);
+        }
+        let asked = with_backoff(|| self.host.has_write_access(self.token, &self.repo, login));
+        let writes = match asked.await {
+            Err(CodeHostError::NotFound(_)) => false,
+            answered => answered?,
+        };
+        self.known.insert(login.to_owned(), writes);
+        Ok(writes)
+    }
+
+    async fn may_quote(
+        &mut self,
+        own: bool,
+        author: Option<&Account>,
+    ) -> Result<bool, CodeHostError> {
+        match author {
+            _ if own => Ok(true),
+            Some(author) => self.include(&author.login).await,
+            None => Ok(false),
+        }
     }
 }
 
@@ -263,12 +297,18 @@ impl Learn {
 
     async fn feedback(&self, job: &Job) -> Result<Vec<Item>, LearnError> {
         let posted = self.posted(job.repository.id).await?;
+        let mut writers = Writers {
+            host: self.host.as_ref(),
+            token: &job.token,
+            repo: job.repo(),
+            known: HashMap::new(),
+        };
         let mut items = Vec::new();
         for pull in &posted.pulls {
-            items.extend(self.on_pull(job, &posted, pull).await?);
+            items.extend(self.on_pull(job, &posted, pull, &mut writers).await?);
         }
         let items = self.unseen(job.repository.id, items).await?;
-        self.written_by_writers(job, items).await
+        written_by_writers(&mut writers, items).await
     }
 
     async fn on_pull(
@@ -276,6 +316,7 @@ impl Learn {
         job: &Job,
         posted: &Posted,
         pull: &Pull,
+        writers: &mut Writers<'_>,
     ) -> Result<Vec<Item>, LearnError> {
         let (host, token, repo, number) = (&self.host, &job.token, job.repo(), pull.number);
         let inline = with_backoff(|| host.review_comments(token, &repo, number)).await?;
@@ -287,19 +328,26 @@ impl Learn {
             posted.own_comments.contains(&id)
                 || review_id.is_some_and(|id| posted.own_reviews.contains(&id))
         };
-        let bodies: HashMap<u64, (&str, bool)> = inline
-            .iter()
-            .map(|comment| {
-                let own = is_own(comment.id, comment.review_id);
-                (comment.id, (comment.body.as_str(), own))
-            })
-            .collect();
+        let parents: HashMap<u64, &ReviewComment> =
+            inline.iter().map(|comment| (comment.id, comment)).collect();
         let mut items = Vec::new();
         for comment in &inline {
             let own = is_own(comment.id, comment.review_id);
             let reference = format!("pull/{number}#discussion_r{}", comment.id);
             if !own && comment.created_at > pull.since {
-                let parent = comment.in_reply_to.and_then(|id| bodies.get(&id));
+                let parent = comment.in_reply_to.and_then(|id| parents.get(&id));
+                let on_app_comment =
+                    parent.is_some_and(|parent| is_own(parent.id, parent.review_id));
+                let quoted = match parent {
+                    Some(parent)
+                        if writers
+                            .may_quote(on_app_comment, parent.author.as_ref())
+                            .await? =>
+                    {
+                        Some(clip(&parent.body, BODY_BYTES))
+                    }
+                    _ => None,
+                };
                 items.extend(item(
                     format!("review-comment:{}", comment.id),
                     EvidenceSource::ReviewComment,
@@ -308,12 +356,13 @@ impl Learn {
                     &comment.body,
                     json!({
                         "path": comment.path,
-                        "in_reply_to": parent.map(|(body, _)| clip(body, BODY_BYTES)),
-                        "on_app_comment": parent.is_some_and(|(_, own)| *own),
+                        "in_reply_to": quoted,
+                        "on_app_comment": on_app_comment,
                     }),
                 ));
             }
-            if comment.reaction_count > 0 {
+            if comment.reaction_count > 0 && writers.may_quote(own, comment.author.as_ref()).await?
+            {
                 let on = json!({ "path": comment.path, "on_app_comment": own });
                 items.extend(
                     self.reactions(
@@ -339,7 +388,9 @@ impl Learn {
                     json!({}),
                 ));
             }
-            if comment.reaction_count > 0 {
+            if comment.reaction_count > 0
+                && writers.may_quote(false, comment.author.as_ref()).await?
+            {
                 let on = json!({ "on_app_comment": false });
                 items.extend(
                     self.reactions(job, pull, CommentKind::Issue, comment.id, &comment.body, on)
@@ -423,35 +474,6 @@ impl Learn {
             .collect())
     }
 
-    async fn written_by_writers(
-        &self,
-        job: &Job,
-        items: Vec<Item>,
-    ) -> Result<Vec<Item>, LearnError> {
-        let repo = job.repo();
-        let mut access: HashMap<String, bool> = HashMap::new();
-        let mut kept = Vec::new();
-        for item in items {
-            let Some(login) = item.evidence.author.clone() else {
-                continue;
-            };
-            let writes = match access.get(&login) {
-                Some(writes) => *writes,
-                None => {
-                    let writes =
-                        with_backoff(|| self.host.has_write_access(&job.token, &repo, &login))
-                            .await?;
-                    access.insert(login, writes);
-                    writes
-                }
-            };
-            if writes {
-                kept.push(item);
-            }
-        }
-        Ok(kept)
-    }
-
     async fn propose(
         &self,
         job: &Job,
@@ -488,6 +510,9 @@ impl Learn {
         };
         let mut inserted = 0;
         for proposal in proposals {
+            let Ok(path) = path_glob(proposal.path.as_deref()) else {
+                continue;
+            };
             let text = clip(proposal.text.trim(), LESSON_TEXT_BYTES);
             let cited: Vec<usize> = proposal
                 .evidence
@@ -505,7 +530,7 @@ impl Learn {
                 repository_id,
                 status: LessonStatus::Proposed,
                 text,
-                path: path_glob(proposal.path.as_deref()).unwrap_or_default(),
+                path,
                 evidence: cited
                     .iter()
                     .map(|id| items[id - 1].evidence.clone())
@@ -607,6 +632,22 @@ fn item(
         },
         material,
     })
+}
+
+async fn written_by_writers(
+    writers: &mut Writers<'_>,
+    items: Vec<Item>,
+) -> Result<Vec<Item>, LearnError> {
+    let mut kept = Vec::new();
+    for item in items {
+        let Some(login) = item.evidence.author.as_deref() else {
+            continue;
+        };
+        if writers.include(login).await? {
+            kept.push(item);
+        }
+    }
+    Ok(kept)
 }
 
 fn after_review<'a>(commits: &'a [Commit], pull: &'a Pull) -> impl Iterator<Item = &'a Commit> {

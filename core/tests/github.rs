@@ -515,3 +515,17 @@ async fn the_head_commit_is_the_newest_commit_of_the_default_branch() {
 
     assert_eq!(head, HEAD);
 }
+
+#[tokio::test]
+async fn an_account_that_is_not_a_collaborator_is_reported_as_not_found() {
+    let (server, github) = stub().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/widgets/collaborators/ghost/permission"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"message": "Not Found"})))
+        .mount(&server)
+        .await;
+
+    let granted = github.has_write_access(&token(), &repo(), "ghost").await;
+
+    assert!(matches!(granted, Err(CodeHostError::NotFound(_))));
+}
