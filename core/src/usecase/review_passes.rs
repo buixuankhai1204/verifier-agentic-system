@@ -34,6 +34,7 @@ pub struct PassRequest {
     pub files: Vec<ChangedFile>,
     pub discussion: Vec<Remark>,
     pub context: ReviewContext,
+    pub lessons: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +195,7 @@ struct Session<'a> {
     agent: &'a AgentLoop,
     key: &'a SecretString,
     model: &'a str,
+    system: String,
     tools: MirrorTools,
     budget: &'a mut TokenBudget,
     report: &'a mut RunReport,
@@ -208,7 +210,7 @@ impl Session<'_> {
     ) -> Result<T, ReviewPassError> {
         let pass = Pass {
             model: self.model.to_owned(),
-            system: prompts::SYSTEM.to_owned(),
+            system: self.system.clone(),
             instructions: format!("{task}\n\nMaterial:\n{material}"),
             output_schema: Some(schema),
         };
@@ -265,6 +267,7 @@ impl ReviewPasses {
             agent: &self.agent,
             key,
             model: &request.model,
+            system: prompts::system(&request.lessons),
             tools: MirrorTools {
                 reader: Arc::clone(&self.reader),
                 repository: request.repository.clone(),
@@ -840,6 +843,7 @@ mod tests {
                 Some("@@ -0,0 +1 @@\n+total()".to_owned()),
             )],
             discussion: Vec::new(),
+            lessons: Vec::new(),
             context: ReviewContext {
                 checks: Checks {
                     rules: vec![CheckRule {

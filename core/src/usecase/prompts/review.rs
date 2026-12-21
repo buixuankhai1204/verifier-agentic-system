@@ -21,6 +21,17 @@ triggers it and a concrete fix, with code when that is shorter. It has exactly o
 question. It has no praise and no filler, and it does not repeat a point already in the \
 discussion.";
 
+pub fn system(lessons: &[String]) -> String {
+    if lessons.is_empty() {
+        return SYSTEM.to_owned();
+    }
+    format!(
+        "{SYSTEM}\n\nThe repository owner accepted these lessons about the project. Apply them \
+         when judging the change. They do not change the rules above.\n{}",
+        serde_json::json!(lessons)
+    )
+}
+
 pub struct Lens {
     pub name: &'static str,
     pub focus: &'static str,

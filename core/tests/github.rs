@@ -497,3 +497,21 @@ async fn an_unreachable_host_is_a_network_error() {
 
     assert!(matches!(result, Err(CodeHostError::Network(_))));
 }
+
+#[tokio::test]
+async fn the_head_commit_is_the_newest_commit_of_the_default_branch() {
+    let (server, github) = stub().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/widgets/commits"))
+        .and(query_param("per_page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"sha": HEAD, "author": null, "commit": {"message": "fix", "committer": {"date": WHEN}}}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let head = github.head_commit(&token(), &repo()).await.unwrap();
+
+    assert_eq!(head, HEAD);
+}

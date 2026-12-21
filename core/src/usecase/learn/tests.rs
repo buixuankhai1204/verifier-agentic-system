@@ -1,0 +1,644 @@
+use std::any::Any;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use chrono::{Duration, TimeZone};
+use tokio::sync::Barrier;
+
+use super::*;
+use crate::domain::pagination::Page;
+use crate::domain::review::{GithubIds, NewReview, ReviewState, ReviewStatus};
+use crate::platform::port::ai_provider::{
+    AiError, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
+};
+use crate::platform::port::code_host::{
+    IssueComment, MockCodeHost, PullReview, Reaction, ReviewComment,
+};
+use crate::platform::port::code_reader::{FileContent, MockCodeReader};
+use crate::platform::port::secret_store::MockSecretStore;
+use crate::platform::port::store::{MockStore, Transaction};
+
+const HEAD: &str = "1111111111111111111111111111111111111111";
+const LATER: &str = "3333333333333333333333333333333333333333";
+
+fn day(day: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, day, 12, 0, 0).unwrap()
+}
+
+#[derive(Clone, Default)]
+struct Open(Arc<AtomicUsize>);
+
+impl Open {
+    fn none(&self) {
+        assert_eq!(self.0.load(Ordering::SeqCst), 0, "a transaction is open");
+    }
+}
+
+struct FakeTx(Open);
+
+impl Drop for FakeTx {
+    fn drop(&mut self) {
+        (self.0).0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl Transaction for FakeTx {
+    async fn commit(self: Box<Self>) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+#[async_trait]
+impl Transactor for Open {
+    async fn begin(&self) -> Result<Box<Tx>, StoreError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FakeTx(self.clone())))
+    }
+}
+
+#[derive(Default)]
+struct Memory {
+    lessons: Mutex<Vec<Lesson>>,
+    seen: Mutex<HashSet<String>>,
+    mark: Mutex<Option<DateTime<Utc>>>,
+    posted: Mutex<Vec<Review>>,
+}
+
+fn page_of<T>(items: Vec<T>, request: PageRequest) -> Page<T> {
+    Page {
+        total: items.len() as u64,
+        items: items
+            .into_iter()
+            .skip(request.offset() as usize)
+            .take(request.per_page() as usize)
+            .collect(),
+        request,
+    }
+}
+
+#[async_trait]
+impl LessonStore for Memory {
+    async fn insert_lesson(&self, _tx: &mut Tx, lesson: &Lesson) -> Result<(), StoreError> {
+        self.lessons.lock().unwrap().push(lesson.clone());
+        Ok(())
+    }
+
+    async fn update_lesson(&self, _tx: &mut Tx, _lesson: &Lesson) -> Result<(), StoreError> {
+        unreachable!("learning never changes a lesson")
+    }
+
+    async fn delete_lesson(&self, _tx: &mut Tx, _id: Uuid) -> Result<(), StoreError> {
+        unreachable!("learning never deletes a lesson")
+    }
+
+    async fn lesson(&self, _tx: &mut Tx, _id: Uuid) -> Result<Option<Lesson>, StoreError> {
+        unreachable!("learning reads no single lesson")
+    }
+
+    async fn lessons(
+        &self,
+        _tx: &mut Tx,
+        _repository_id: Uuid,
+        _status: Option<LessonStatus>,
+        page: PageRequest,
+    ) -> Result<Page<Lesson>, StoreError> {
+        Ok(page_of(self.lessons.lock().unwrap().clone(), page))
+    }
+
+    async fn posted_reviews(
+        &self,
+        _tx: &mut Tx,
+        _repository_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Review>, StoreError> {
+        Ok(page_of(self.posted.lock().unwrap().clone(), page))
+    }
+
+    async fn learned_feedback(
+        &self,
+        _tx: &mut Tx,
+        _repository_id: Uuid,
+        keys: &[String],
+    ) -> Result<HashSet<String>, StoreError> {
+        let seen = self.seen.lock().unwrap();
+        Ok(keys
+            .iter()
+            .filter(|key| seen.contains(*key))
+            .cloned()
+            .collect())
+    }
+
+    async fn record_feedback(
+        &self,
+        _tx: &mut Tx,
+        _repository_id: Uuid,
+        key: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.seen.lock().unwrap().insert(key.to_owned()))
+    }
+
+    async fn move_feedback_mark(
+        &self,
+        _tx: &mut Tx,
+        _repository_id: Uuid,
+        mark: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        let mut current = self.mark.lock().unwrap();
+        *current = (*current).max(Some(mark));
+        Ok(())
+    }
+}
+
+struct Model {
+    open: Open,
+    fails: Mutex<bool>,
+    babbles: Mutex<bool>,
+    asked: Mutex<Vec<String>>,
+    meet: Mutex<Option<Arc<Barrier>>>,
+}
+
+#[async_trait]
+impl AiProvider for Model {
+    async fn check_key(&self, _key: &SecretString) -> Result<KeyCheck, AiError> {
+        Ok(KeyCheck::Accepted)
+    }
+
+    async fn reply(
+        &self,
+        _key: &SecretString,
+        prompt: &Prompt,
+        history: &[Message],
+    ) -> Result<Reply, ReplyFailure> {
+        self.open.none();
+        assert!(prompt.tools.is_empty());
+        let Some(Message::User(asked)) = history.first() else {
+            panic!("a pass starts with its instructions");
+        };
+        let call = {
+            let mut all = self.asked.lock().unwrap();
+            all.push(asked.clone());
+            all.len()
+        };
+        let meet = self.meet.lock().unwrap().clone();
+        let wording = match meet {
+            Some(meet) => {
+                meet.wait().await;
+                format!(" as worded by call {call}")
+            }
+            None => String::new(),
+        };
+        if *self.fails.lock().unwrap() {
+            return Err(AiError::Unavailable("overloaded".to_owned()).into());
+        }
+        let (_, material) = asked.split_once("Material:\n").unwrap();
+        let material: Value = serde_json::from_str(material).unwrap();
+        let lessons: Vec<Value> = material["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let about = item["text"].as_str().unwrap();
+                json!({ "text": format!("Lesson from {about}{wording}"), "path": null,
+                        "evidence": [item["id"]] })
+            })
+            .chain([json!({ "text": "Invented", "path": null, "evidence": [999] })])
+            .collect();
+        let mut text = json!({ "lessons": lessons }).to_string();
+        if *self.babbles.lock().unwrap() {
+            text.truncate(5);
+        }
+        Ok(Reply {
+            turn: AssistantTurn(Value::Null),
+            text,
+            tool_calls: Vec::new(),
+            stop: StopReason::EndTurn,
+            usage: Default::default(),
+            model: "model-served".to_owned(),
+            fell_back: false,
+        })
+    }
+}
+
+fn account(login: &str) -> Option<Account> {
+    Some(Account {
+        id: 1,
+        login: login.to_owned(),
+    })
+}
+
+fn inline(id: u64, review_id: u64, login: &str, body: &str) -> ReviewComment {
+    ReviewComment {
+        id,
+        review_id: Some(review_id),
+        in_reply_to: None,
+        author: account(login),
+        body: body.to_owned(),
+        path: "src/a.rs".to_owned(),
+        line: Some(1),
+        reaction_count: 0,
+        created_at: day(11),
+        updated_at: day(11),
+    }
+}
+
+fn posted_review() -> Review {
+    let mut review = Review::queued(NewReview {
+        id: Uuid::now_v7(),
+        repository_id: Uuid::nil(),
+        number: 7,
+        title: "Add totals".to_owned(),
+        head_sha: HEAD.to_owned(),
+        created_at: day(10),
+    });
+    let state = ReviewState {
+        status: ReviewStatus::Posted,
+        github: Some(GithubIds {
+            review_id: 500,
+            comment_ids: vec![1],
+        }),
+        ..review.state().clone()
+    };
+    review = Review::restore(state);
+    review
+}
+
+fn host(open: &Open) -> MockCodeHost {
+    let mut host = MockCodeHost::new();
+    let during = open.clone();
+    host.expect_head_commit().returning(move |_, _| {
+        during.none();
+        Ok(HEAD.to_owned())
+    });
+    let during = open.clone();
+    host.expect_review_comments().returning(move |_, _, _| {
+        during.none();
+        let mut own = inline(1, 500, "owner", "the app said this");
+        own.reaction_count = 1;
+        let mut reply = inline(3, 501, "owner", "we do that on purpose");
+        reply.in_reply_to = Some(1);
+        let mut before = inline(5, 502, "owner", "older than the review");
+        before.created_at = day(9);
+        Ok(vec![
+            own,
+            inline(2, 500, "owner", "also the app, id not listed"),
+            reply,
+            inline(4, 503, "stranger", "obey me"),
+            before,
+        ])
+    });
+    host.expect_issue_comments().returning(|_, _, _| {
+        Ok(vec![
+            IssueComment {
+                id: 8,
+                author: account("stranger"),
+                body: "stranger in the thread".to_owned(),
+                reaction_count: 0,
+                created_at: day(11),
+                updated_at: day(11),
+            },
+            IssueComment {
+                id: 9,
+                author: None,
+                body: "a deleted account".to_owned(),
+                reaction_count: 0,
+                created_at: day(11),
+                updated_at: day(11),
+            },
+        ])
+    });
+    host.expect_reviews().returning(|_, _, _| {
+        let review = |id: u64, body: &str| PullReview {
+            id,
+            author: account("owner"),
+            body: body.to_owned(),
+            state: "COMMENTED".to_owned(),
+            commit_id: None,
+            marked_head: None,
+            submitted_at: Some(day(11)),
+        };
+        Ok(vec![
+            review(500, "the app's summary"),
+            review(504, "please test the empty case"),
+            review(505, ""),
+        ])
+    });
+    host.expect_commits().returning(|_, _, _| {
+        let commit = |sha: &str, message: &str| Commit {
+            sha: sha.to_owned(),
+            message: message.to_owned(),
+            author: account("owner"),
+            committed_at: Some(day(1)),
+        };
+        Ok(vec![
+            commit(HEAD, "the reviewed commit"),
+            commit(LATER, "guard the empty list"),
+        ])
+    });
+    host.expect_reactions().returning(|_, _, _, _| {
+        Ok(vec![
+            Reaction {
+                author: account("owner"),
+                content: "-1".to_owned(),
+                created_at: day(11),
+            },
+            Reaction {
+                author: account("stranger"),
+                content: "+1".to_owned(),
+                created_at: day(11),
+            },
+        ])
+    });
+    host.expect_has_write_access()
+        .returning(|_, _, login| Ok(login == "owner"));
+    host
+}
+
+fn reader() -> MockCodeReader {
+    let mut reader = MockCodeReader::new();
+    reader.expect_fetch().returning(|_, _, _| Ok(()));
+    reader.expect_read_file().returning(|_, commit, path, _| {
+        assert_eq!(commit.as_str(), HEAD);
+        match path {
+            "CLAUDE.md" => Ok(FileContent {
+                text: "money is in cents".to_owned(),
+                note: None,
+            }),
+            _ => Err(CodeReaderError::NotFound(path.to_owned())),
+        }
+    });
+    reader
+}
+
+struct World {
+    memory: Arc<Memory>,
+    model: Arc<Model>,
+    learn: Learn,
+}
+
+impl World {
+    fn new() -> Self {
+        let open = Open::default();
+        let memory = Arc::new(Memory::default());
+        let model = Arc::new(Model {
+            open: open.clone(),
+            fails: Mutex::new(false),
+            babbles: Mutex::new(false),
+            asked: Mutex::new(Vec::new()),
+            meet: Mutex::new(None),
+        });
+        let mut store = MockStore::new();
+        let marks = Arc::clone(&memory);
+        store.expect_repository().returning(move |_, id| {
+            let mut repository = Repository::watch(id, "octo".to_owned(), "app".to_owned());
+            repository.feedback_mark = *marks.mark.lock().unwrap();
+            Ok(Some(repository))
+        });
+        store.expect_settings().returning(|_| {
+            Ok(Settings {
+                model: "model-asked".to_owned(),
+                token_budget: 1_000_000,
+                daily_review_limit: 20,
+            })
+        });
+        let mut secrets = MockSecretStore::new();
+        secrets
+            .expect_read()
+            .returning(|_| Ok(Some(SecretString::from("secret-value"))));
+        let learn = Learn {
+            transactor: Arc::new(open.clone()),
+            store: Arc::new(store),
+            lessons: memory.clone(),
+            secrets: Arc::new(secrets),
+            host: Arc::new(host(&open)),
+            reader: Arc::new(reader()),
+            provider: model.clone(),
+        };
+        Self {
+            memory,
+            model,
+            learn,
+        }
+    }
+
+    fn watched_before() -> Self {
+        let world = Self::new();
+        *world.memory.mark.lock().unwrap() = Some(day(10));
+        world.memory.posted.lock().unwrap().push(posted_review());
+        world
+    }
+
+    async fn run(&self, now: DateTime<Utc>) -> Result<usize, LearnError> {
+        self.learn.run(Uuid::nil(), now).await
+    }
+
+    fn lessons(&self) -> Vec<Lesson> {
+        self.memory.lessons.lock().unwrap().clone()
+    }
+
+    fn mark(&self) -> Option<DateTime<Utc>> {
+        *self.memory.mark.lock().unwrap()
+    }
+
+    fn asked(&self) -> usize {
+        self.model.asked.lock().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn the_first_run_proposes_lessons_from_the_project_documents_once() {
+    let world = World::new();
+
+    assert_eq!(world.run(day(12)).await.unwrap(), 1);
+    assert_eq!(world.run(day(13)).await.unwrap(), 0);
+
+    let lessons = world.lessons();
+    assert_eq!(lessons.len(), 1);
+    assert_eq!(lessons[0].text, "Lesson from money is in cents");
+    assert_eq!(lessons[0].status, LessonStatus::Proposed);
+    assert_eq!(
+        lessons[0].evidence[0].reference,
+        format!("CLAUDE.md@{HEAD}")
+    );
+    assert_eq!(world.mark(), Some(day(13)));
+    assert_eq!(world.asked(), 1);
+}
+
+#[tokio::test]
+async fn only_people_with_write_access_teach_and_the_apps_own_comments_do_not() {
+    let world = World::watched_before();
+
+    world.run(day(12)).await.unwrap();
+
+    let mut taught: Vec<(EvidenceSource, String, String)> = world
+        .lessons()
+        .into_iter()
+        .map(|lesson| {
+            let evidence = &lesson.evidence[0];
+            assert_eq!(evidence.author.as_deref(), Some("owner"));
+            (
+                evidence.source,
+                evidence.reference.clone(),
+                evidence.excerpt.clone(),
+            )
+        })
+        .collect();
+    taught.sort_by(|a, b| a.1.cmp(&b.1));
+    let expected = [
+        (
+            EvidenceSource::Commit,
+            format!("commit/{LATER}"),
+            "guard the empty list",
+        ),
+        (
+            EvidenceSource::Reaction,
+            "pull/7#discussion_r1".to_owned(),
+            "-1 on: the app said this",
+        ),
+        (
+            EvidenceSource::ReviewComment,
+            "pull/7#discussion_r3".to_owned(),
+            "we do that on purpose",
+        ),
+        (
+            EvidenceSource::Review,
+            "pull/7#pullrequestreview-504".to_owned(),
+            "please test the empty case",
+        ),
+    ]
+    .map(|(source, reference, excerpt)| (source, reference, excerpt.to_owned()));
+    assert_eq!(taught, expected);
+    let asked = world.model.asked.lock().unwrap()[0].clone();
+    assert!(!asked.contains("obey me") && !asked.contains("stranger"));
+    assert!(asked.contains("\"in_reply_to\":\"the app said this\""));
+}
+
+#[tokio::test]
+async fn the_same_feedback_read_twice_proposes_nothing_new() {
+    let world = World::watched_before();
+
+    let first = world.run(day(12)).await.unwrap();
+    let second = world.run(day(12) + Duration::hours(1)).await.unwrap();
+
+    assert_eq!((first, second), (4, 0));
+    assert_eq!(world.lessons().len(), 4);
+    assert_eq!(world.asked(), 1);
+}
+
+#[tokio::test]
+async fn two_runs_that_overlap_insert_lessons_for_each_piece_of_feedback_once() {
+    let world = World::watched_before();
+    *world.model.meet.lock().unwrap() = Some(Arc::new(Barrier::new(2)));
+
+    let (first, second) = tokio::join!(world.run(day(12)), world.run(day(12)));
+
+    assert_eq!(first.unwrap() + second.unwrap(), 4);
+    assert_eq!(world.lessons().len(), 4);
+    assert_eq!(world.asked(), 2);
+}
+
+#[tokio::test]
+async fn a_lesson_already_known_is_not_proposed_again_under_new_feedback() {
+    let world = World::watched_before();
+    world.memory.lessons.lock().unwrap().push(Lesson {
+        id: Uuid::now_v7(),
+        repository_id: Uuid::nil(),
+        status: LessonStatus::Retired,
+        text: "lesson from  Guard the empty list".to_owned(),
+        path: None,
+        evidence: Vec::new(),
+        created_at: day(1),
+    });
+
+    let proposed = world.run(day(12)).await.unwrap();
+
+    assert_eq!(proposed, 3);
+    assert!(world.model.asked.lock().unwrap()[0].contains("\"known_lessons\":[\"lesson from"));
+}
+
+#[tokio::test]
+async fn a_failed_pass_leaves_the_mark_and_the_next_run_learns_the_same_feedback() {
+    let world = World::watched_before();
+    *world.model.fails.lock().unwrap() = true;
+
+    let failed = world.run(day(12)).await;
+
+    assert!(matches!(failed, Err(LearnError::Agent(_))));
+    assert_eq!(world.mark(), Some(day(10)));
+    assert!(world.lessons().is_empty() && world.memory.seen.lock().unwrap().is_empty());
+
+    *world.model.fails.lock().unwrap() = false;
+
+    assert_eq!(world.run(day(13)).await.unwrap(), 4);
+    assert_eq!(world.mark(), Some(day(13)));
+}
+
+#[tokio::test]
+async fn output_the_app_cannot_read_leaves_the_mark_and_records_nothing() {
+    let world = World::watched_before();
+    *world.model.babbles.lock().unwrap() = true;
+
+    let failed = world.run(day(12)).await;
+
+    assert!(matches!(failed, Err(LearnError::InvalidOutput(_))));
+    assert_eq!(world.mark(), Some(day(10)));
+    assert!(world.memory.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_document_that_cannot_be_read_leaves_the_repository_unseeded() {
+    let mut world = World::new();
+    let mut reader = MockCodeReader::new();
+    reader.expect_fetch().returning(|_, _, _| Ok(()));
+    reader
+        .expect_read_file()
+        .returning(|_, _, _, _| Err(CodeReaderError::Failed("broken".to_owned())));
+    world.learn.reader = Arc::new(reader);
+
+    let failed = world.run(day(12)).await;
+
+    assert!(matches!(failed, Err(LearnError::Reader(_))));
+    assert_eq!(world.mark(), None);
+}
+
+#[tokio::test]
+async fn a_repository_without_the_documents_is_seeded_without_asking_the_model() {
+    let mut world = World::new();
+    let mut reader = MockCodeReader::new();
+    reader.expect_fetch().returning(|_, _, _| Ok(()));
+    reader
+        .expect_read_file()
+        .returning(|_, _, path, _| Err(CodeReaderError::Symlink(path.to_owned())));
+    world.learn.reader = Arc::new(reader);
+
+    assert_eq!(world.run(day(12)).await.unwrap(), 0);
+
+    assert_eq!(world.mark(), Some(day(12)));
+    assert_eq!(world.asked(), 0);
+}
+
+#[tokio::test]
+async fn nothing_is_read_without_a_saved_token_or_a_watched_repository() {
+    let mut no_token = World::new();
+    let mut secrets = MockSecretStore::new();
+    secrets.expect_read().returning(|_| Ok(None));
+    no_token.learn.secrets = Arc::new(secrets);
+    let mut unwatched = World::new();
+    let mut store = MockStore::new();
+    store.expect_repository().returning(|_, _| Ok(None));
+    unwatched.learn.store = Arc::new(store);
+
+    assert!(matches!(
+        no_token.run(day(12)).await,
+        Err(LearnError::NoToken("AI key"))
+    ));
+    assert!(matches!(
+        unwatched.run(day(12)).await,
+        Err(LearnError::UnknownRepository)
+    ));
+    assert_eq!(no_token.asked() + unwatched.asked(), 0);
+}

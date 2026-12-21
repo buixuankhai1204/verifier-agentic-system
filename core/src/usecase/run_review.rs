@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text};
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::finding::{Finding, Placement, Severity, Verdict};
+use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
+use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::{
     Coverage, DraftContent, IllegalTransition, Review, ReviewStatus, TokenUsage,
@@ -15,6 +17,7 @@ use crate::domain::review::{
 use crate::platform::port::ai_provider::AiProvider;
 use crate::platform::port::code_host::{ChangedFile, CodeHost, RepoName};
 use crate::platform::port::code_reader::{CodeReader, CommitId, RemoteRepository};
+use crate::platform::port::lesson_store::LessonStore;
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
 use crate::platform::port::store::{Store, StoreError, Transactor};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, RunReport};
@@ -92,11 +95,13 @@ struct Examined {
     listed: Option<u64>,
     context: ReviewContext,
     outcome: PassOutcome,
+    lessons_left_out: usize,
 }
 
 pub struct RunReview {
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
+    pub lessons: Arc<dyn LessonStore>,
     pub secrets: Arc<dyn SecretStore>,
     pub host: Arc<dyn CodeHost>,
     pub reader: Arc<dyn CodeReader>,
@@ -234,6 +239,17 @@ impl RunReview {
         let gather = GatherContext::new(Arc::clone(&self.reader));
         let context = with_backoff(|| gather.run(&request, token)).await?;
 
+        let changed_paths: Vec<&str> = files
+            .iter()
+            .flat_map(|file| [Some(&file.path), file.previous_path.as_ref()])
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let lessons = self
+            .accepted_lessons(job.repository.id, &changed_paths)
+            .await
+            .map_err(|error| Failure::Transient(error.to_string()))?;
+
         let request = PassRequest {
             model: job.settings.model.clone(),
             repository,
@@ -243,6 +259,7 @@ impl RunReview {
             files,
             discussion,
             context,
+            lessons: lessons.texts,
         };
         let passes = ReviewPasses::new(
             AgentLoop::new(Arc::clone(&self.provider), MAX_TURNS),
@@ -257,7 +274,35 @@ impl RunReview {
             listed: pull.changed_files,
             context: request.context,
             outcome,
+            lessons_left_out: lessons.left_out,
         })
+    }
+
+    async fn accepted_lessons(
+        &self,
+        repository_id: Uuid,
+        changed_paths: &[&str],
+    ) -> Result<ChosenLessons, StoreError> {
+        let mut tx = self.transactor.begin().await?;
+        let mut accepted = Vec::new();
+        for page in 1.. {
+            let found = self
+                .lessons
+                .lessons(
+                    &mut *tx,
+                    repository_id,
+                    Some(LessonStatus::Accepted),
+                    PageRequest::new(page, MAX_PER_PAGE),
+                )
+                .await?;
+            let last = found.items.len() < MAX_PER_PAGE as usize;
+            accepted.extend(found.items);
+            if last {
+                break;
+            }
+        }
+        tx.commit().await?;
+        Ok(choose_lessons(&accepted, changed_paths))
     }
 
     async fn record(
@@ -334,6 +379,12 @@ fn coverage(examined: &Examined, report: &RunReport) -> Coverage {
     }
     if report.fell_back {
         notes.push("a fallback model answered part of this review".to_owned());
+    }
+    if examined.lessons_left_out > 0 {
+        notes.push(format!(
+            "{} accepted lessons did not fit the prompt",
+            examined.lessons_left_out
+        ));
     }
     Coverage {
         files_read: files_read.into_iter().cloned().collect(),
@@ -430,6 +481,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
+    use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
     use crate::platform::port::ai_provider::{
         AiError, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
@@ -441,6 +494,7 @@ mod tests {
     use crate::platform::port::code_reader::{
         CodeReaderError, FileContent, Listing, MockCodeReader, SearchResults,
     };
+    use crate::platform::port::lesson_store::MockLessonStore;
     use crate::platform::port::secret_store::{MockSecretStore, SecretError};
     use crate::platform::port::store::{MockStore, Transaction, Tx};
     use crate::usecase::backoff::{CALL_TRIES, FIRST_BACKOFF, LONGEST_BACKOFF};
@@ -545,6 +599,7 @@ mod tests {
         open: Open,
         model: Model,
         asked: Arc<Mutex<Vec<String>>>,
+        systems: Arc<Mutex<Vec<String>>>,
     }
 
     fn place(path: &str, line: u32) -> Value {
@@ -594,7 +649,7 @@ mod tests {
         async fn reply(
             &self,
             _key: &SecretString,
-            _prompt: &Prompt,
+            prompt: &Prompt,
             history: &[Message],
         ) -> Result<Reply, ReplyFailure> {
             self.open.none();
@@ -608,6 +663,7 @@ mod tests {
                 panic!("a pass starts with its instructions");
             };
             self.asked.lock().unwrap().push(asked.clone());
+            self.systems.lock().unwrap().push(prompt.system.clone());
             let mut text = if asked.starts_with(prompts::DISPROVE) {
                 verdicts()
             } else if asked.starts_with(prompts::WRITE) {
@@ -675,6 +731,8 @@ mod tests {
         key: Result<Option<&'static str>, ()>,
         host_fault: Fault<CodeHostError>,
         fetch_fault: Fault<CodeReaderError>,
+        lessons: Vec<(LessonStatus, String)>,
+        lessons_unreadable: bool,
     }
 
     impl Default for World {
@@ -691,6 +749,8 @@ mod tests {
                 key: Ok(Some(AI_KEY)),
                 host_fault: None,
                 fetch_fault: None,
+                lessons: Vec::new(),
+                lessons_unreadable: false,
             }
         }
     }
@@ -702,6 +762,7 @@ mod tests {
         host_calls: usize,
         fetches: usize,
         asked: Vec<String>,
+        systems: Vec<String>,
     }
 
     impl Ran {
@@ -906,9 +967,41 @@ mod tests {
         let host_calls = Arc::new(AtomicUsize::new(0));
         let fetches = Arc::new(AtomicUsize::new(0));
         let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut lessons = MockLessonStore::new();
+        let known = world.lessons.clone();
+        let during = open.clone();
+        let unreadable = world.lessons_unreadable;
+        lessons
+            .expect_lessons()
+            .returning(move |_, repository_id, status, request| {
+                assert_eq!(during.0.load(Ordering::SeqCst), 1, "one transaction");
+                if unreadable {
+                    return Err(StoreError::Failed("disk".to_owned()));
+                }
+                let items: Vec<Lesson> = known
+                    .iter()
+                    .filter(|(found, _)| status.is_none_or(|wanted| wanted == *found))
+                    .map(|(status, text)| Lesson {
+                        id: Uuid::now_v7(),
+                        repository_id,
+                        status: *status,
+                        text: text.clone(),
+                        path: None,
+                        evidence: Vec::new(),
+                        created_at: Utc::now(),
+                    })
+                    .collect();
+                Ok(Page {
+                    total: items.len() as u64,
+                    items,
+                    request,
+                })
+            });
+        let systems = Arc::new(Mutex::new(Vec::new()));
         let use_case = RunReview {
             transactor: Arc::new(open.clone()),
             store: Arc::new(store),
+            lessons: Arc::new(lessons),
             secrets: Arc::new(secrets),
             host: Arc::new(host(&world, &open, &host_calls)),
             reader: if world.mirror_hangs {
@@ -920,6 +1013,7 @@ mod tests {
                 open: open.clone(),
                 model: world.model,
                 asked: Arc::clone(&asked),
+                systems: Arc::clone(&systems),
             }),
         };
         let result = use_case.run(id).await;
@@ -931,6 +1025,7 @@ mod tests {
             host_calls: host_calls.load(Ordering::SeqCst),
             fetches: fetches.load(Ordering::SeqCst),
             asked: asked.lock().unwrap().clone(),
+            systems: systems.lock().unwrap().clone(),
         }
     }
 
@@ -966,6 +1061,57 @@ mod tests {
         assert_eq!(rejected, [("is slow", "refuted: bounded by the caller")]);
         assert_eq!(ran.findings.len(), 3);
         assert!(ran.findings.iter().all(|f| f.review_id == state.id));
+    }
+
+    #[tokio::test]
+    async fn only_accepted_lessons_reach_the_prompt_of_every_pass() {
+        let ran = run(World {
+            lessons: vec![
+                (LessonStatus::Proposed, "still proposed".to_owned()),
+                (LessonStatus::Accepted, "totals are in cents".to_owned()),
+                (LessonStatus::Retired, "long retired".to_owned()),
+            ],
+            ..World::default()
+        })
+        .await;
+
+        assert!(!ran.systems.is_empty());
+        for system in &ran.systems {
+            assert!(system.starts_with(prompts::SYSTEM));
+            assert!(system.contains("totals are in cents"));
+            assert!(!system.contains("still proposed") && !system.contains("long retired"));
+        }
+    }
+
+    #[tokio::test]
+    async fn lessons_that_cannot_be_read_queue_the_review_again_before_any_pass() {
+        let ran = run(World {
+            lessons_unreadable: true,
+            ..World::default()
+        })
+        .await;
+
+        assert_eq!(ran.review().state().status, ReviewStatus::Queued);
+        assert!(ran.asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn lessons_that_do_not_fit_are_noted_on_the_review() {
+        let fitting = PROMPT_LESSON_BYTES / LESSON_TEXT_BYTES;
+        let long = (LessonStatus::Accepted, "a".repeat(LESSON_TEXT_BYTES));
+
+        let ran = run(World {
+            lessons: vec![long; fitting + 2],
+            ..World::default()
+        })
+        .await;
+
+        let notes = &ran.review().state().coverage.notes;
+        assert!(
+            notes
+                .iter()
+                .any(|note| note == "2 accepted lessons did not fit the prompt")
+        );
     }
 
     #[tokio::test]
