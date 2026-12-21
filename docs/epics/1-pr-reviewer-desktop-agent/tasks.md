@@ -287,7 +287,7 @@ flowchart LR
 - **Requirements:** R12, R13
 - **Diagram steps:** D5.1–D5.10, D2.8
 - **Skill:** none
-- **Files:** `core/migrations/`, `core/src/domain/lesson.rs`, `core/src/platform/port/lesson_store.rs`, `core/src/adapter/sqlite/lessons.rs`, `core/src/usecase/learn.rs`, `core/src/usecase/lessons.rs`, `core/src/usecase/run_review.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
+- **Files:** `core/migrations/`, `core/src/domain/lesson.rs`, `core/src/platform/port/lesson_store.rs`, `core/src/adapter/sqlite/lessons.rs`, `core/src/usecase/learn.rs`, `core/src/usecase/lessons.rs`, `core/src/usecase/run_review.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`, `core/src/usecase/review_passes.rs`, `core/src/usecase/prompts/`
 - **Done when:**
   - [ ] feedback from accounts without write access and the app's own comments teach nothing
   - [ ] each lesson links its evidence, and the same feedback read twice proposes nothing new
@@ -366,3 +366,4 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 - 2026-12-21: T7 split into T16, T17 and T7 (assumption A9) because it did not fit one PR. No requirement or diagram changed. T7 also records a moved head and a shortened file list, and retries the GitHub and git calls of D3.5.
 - 2026-12-21: T3 merged with two diagram findings on D1 open, by the user's decision: delete token, save preferences, update repository and two failure branches are built but not drawn. No requirement or diagram changed.
 - 2026-12-21: T16 merged with one known bypass open, by the user's decision: clean_text does not recognise a closing fence indented 1-3 spaces, so a mention or remote image after it stays live. It must be fixed before T8 posts. No requirement or diagram changed.
+- 2026-12-21: T10 also lists the review passes and prompts, because lessons enter there. T8 must put a finding's path in a code span when posting. No requirement or diagram changed.
