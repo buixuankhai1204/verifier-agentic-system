@@ -1,0 +1,97 @@
+.settings {
+  display: grid;
+  gap: var(--space-6);
+  max-width: 40rem;
+}
+
+.settings section,
+.settings form,
+.settings label {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.settings section {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.settings form {
+  margin-block-end: var(--space-4);
+}
+
+.settings h2,
+.settings h3,
+.settings p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings input:not([type='checkbox']) {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.settings label.check {
+  display: flex;
+  align-items: center;
+}
+
+.settings .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.settings button.secondary {
+  background: var(--color-surface);
+  color: var(--color-accent);
+}
+
+.settings button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings .repositories {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings .repositories form {
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.settings .muted {
+  color: var(--color-muted);
+}
+
+.settings .success {
+  color: var(--color-success);
+}
+
+.settings .danger {
+  color: var(--color-danger);
+}
