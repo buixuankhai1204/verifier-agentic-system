@@ -89,7 +89,13 @@ impl AgentLoop {
             if budget.is_spent() {
                 return Err(AgentLoopError::BudgetExhausted);
             }
-            let reply = self.provider.reply(key, &prompt, &history).await?;
+            let reply = match self.provider.reply(key, &prompt, &history).await {
+                Ok(reply) => reply,
+                Err(failure) => {
+                    budget.record(failure.usage);
+                    return Err(failure.error.into());
+                }
+            };
             budget.record(reply.usage);
             report.turns += 1;
             report.models.insert(reply.model);
@@ -143,7 +149,7 @@ mod tests {
 
     use super::*;
     use crate::domain::budget::Usage;
-    use crate::platform::port::ai_provider::{AssistantTurn, KeyCheck, Reply};
+    use crate::platform::port::ai_provider::{AssistantTurn, KeyCheck, Reply, ReplyFailure};
 
     struct Scripted {
         replies: Mutex<Vec<Result<Reply, AiError>>>,
@@ -175,16 +181,24 @@ mod tests {
             _key: &SecretString,
             prompt: &Prompt,
             history: &[Message],
-        ) -> Result<Reply, AiError> {
+        ) -> Result<Reply, ReplyFailure> {
             self.seen
                 .lock()
                 .unwrap()
                 .push((prompt.clone(), history.to_vec()));
-            self.replies
+            let scripted = self
+                .replies
                 .lock()
                 .unwrap()
                 .pop()
-                .expect("a scripted reply")
+                .expect("a scripted reply");
+            scripted.map_err(|error| ReplyFailure {
+                error,
+                usage: Usage {
+                    output_tokens: 3,
+                    ..Usage::default()
+                },
+            })
         }
     }
 
@@ -458,7 +472,7 @@ mod tests {
             outcome.result,
             Err(AgentLoopError::Provider(AiError::Rejected))
         );
-        assert_eq!(outcome.budget.used().total(), 10);
+        assert_eq!(outcome.budget.used().total(), 13);
         assert_eq!(outcome.report.turns, 1);
     }
 }

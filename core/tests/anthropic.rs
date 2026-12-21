@@ -2,14 +2,18 @@ use anthropic::ErrorType;
 use anthropic::transport::TransportError;
 use anthropic::transport::mock::MockHttpClient;
 use anthropic::types::beta::messages::BetaMessage;
+use async_trait::async_trait;
 use pr_reviewer_core::adapter::anthropic::AnthropicProvider;
+use pr_reviewer_core::domain::budget::TokenBudget;
 use pr_reviewer_core::domain::budget::Usage;
 use pr_reviewer_core::platform::port::ai_provider::{
     AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, StopReason, ToolCall,
     ToolResult, ToolSpec,
 };
+use pr_reviewer_core::usecase::agent_loop::{AgentLoop, Pass, RunReport, ToolOutput, Tools};
 use secrecy::SecretString;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const FAKE_KEY: &str = "not-a-real-key";
 
@@ -68,7 +72,10 @@ fn push_answer(mock: &MockHttpClient) {
 }
 
 async fn reply(mock: &MockHttpClient) -> Result<Reply, AiError> {
-    provider(mock).reply(&key(), &prompt(), &history()).await
+    provider(mock)
+        .reply(&key(), &prompt(), &history())
+        .await
+        .map_err(|failure| failure.error)
 }
 
 fn start_event() -> (&'static str, Value) {
@@ -400,6 +407,91 @@ async fn a_blank_key_is_rejected_without_a_request() {
     let replied = provider(&mock).reply(&blank, &prompt(), &history()).await;
 
     assert!(matches!(checked, Ok(KeyCheck::Rejected(_))));
-    assert_eq!(replied, Err(AiError::Rejected));
+    assert_eq!(replied, Err(AiError::Rejected.into()));
     assert!(mock.requests().is_empty());
+}
+
+struct NoTools;
+
+#[async_trait]
+impl Tools for NoTools {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    async fn run(&self, _call: &ToolCall) -> ToolOutput {
+        unreachable!("no tool is offered")
+    }
+}
+
+async fn spent_by_one_pass(mock: &MockHttpClient) -> u64 {
+    let mut budget = TokenBudget::new(1_000);
+    let pass = Pass {
+        model: "claude-opus-5-5".to_owned(),
+        system: "review rules".to_owned(),
+        instructions: "hunt".to_owned(),
+        output_schema: None,
+    };
+    let _ = AgentLoop::new(Arc::new(provider(mock)), 1)
+        .run(
+            &key(),
+            pass,
+            &NoTools,
+            &mut budget,
+            &mut RunReport::default(),
+        )
+        .await;
+    budget.used().total()
+}
+
+fn output_event(tokens: u64) -> (&'static str, Value) {
+    (
+        "message_delta",
+        json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": null, "stop_sequence": null },
+            "usage": { "output_tokens": tokens },
+        }),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_attempt_reaches_the_budget_along_with_the_reply() {
+    let mock = MockHttpClient::new();
+    mock.push_events_then_error(
+        [start_event(), output_event(7)],
+        TransportError::io("reset"),
+    );
+    mock.push_api_error(529, ErrorType::Api, "busy");
+    push_answer(&mock);
+
+    assert_eq!(spent_by_one_pass(&mock).await, 8 + 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_failed_attempt_reaches_the_budget_when_none_succeeds() {
+    let mock = MockHttpClient::new();
+    for _ in 0..3 {
+        mock.push_events([start_event()]);
+    }
+
+    assert_eq!(spent_by_one_pass(&mock).await, 3 * 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_cannot_be_retried_still_reaches_the_budget() {
+    let mock = MockHttpClient::new();
+    mock.push_events([start_event(), error_event("invalid_request_error")]);
+
+    assert_eq!(spent_by_one_pass(&mock).await, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resend_that_is_refused_keeps_what_the_dropped_attempt_spent() {
+    let mock = MockHttpClient::new();
+    mock.push_events([start_event()]);
+    mock.push_api_error(401, ErrorType::Authentication, "revoked");
+
+    assert_eq!(spent_by_one_pass(&mock).await, 3);
+    assert_eq!(mock.requests().len(), 2);
 }

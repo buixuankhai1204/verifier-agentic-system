@@ -4,13 +4,16 @@ mod wire;
 use std::time::Duration;
 
 use anthropic::transport::{HttpClient, ReqwestClient, SharedHttpClient};
-use anthropic::types::beta::messages::BetaMessage;
+use anthropic::types::beta::messages::{BetaMessage, MessageCreateParams};
 use anthropic::types::models::ModelListParams;
 use anthropic::{Client, ConfigError};
 use async_trait::async_trait;
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::platform::port::ai_provider::{AiError, AiProvider, KeyCheck, Message, Prompt, Reply};
+use crate::domain::budget::Usage;
+use crate::platform::port::ai_provider::{
+    AiError, AiProvider, KeyCheck, Message, Prompt, Reply, ReplyFailure,
+};
 
 const BASE_URL: &str = "https://api.anthropic.com";
 const REQUEST_RETRIES: u32 = 2;
@@ -72,28 +75,58 @@ impl AiProvider for AnthropicProvider {
         key: &SecretString,
         prompt: &Prompt,
         history: &[Message],
-    ) -> Result<Reply, AiError> {
+    ) -> Result<Reply, ReplyFailure> {
         let client = self.client(key)?;
         let params = wire::params(prompt, history)?;
+        let mut spent = Usage::default();
         let mut attempt = 1;
         loop {
-            let stream = client
-                .beta()
-                .messages()
-                .create_stream(&params)
-                .accumulate()
-                .await
-                .map_err(failure::of_call)?;
-            let message: Result<BetaMessage, _> = stream.final_message().await;
-            match message.map_err(failure::of_stream) {
-                Ok(message) => return wire::reply(&message),
-                Err(error) if error.is_transient() && attempt < STREAM_ATTEMPTS => {
-                    tracing::warn!(attempt, %error, "the reply stream dropped, sending again");
+            let (message, usage) =
+                stream_once(&client, &params)
+                    .await
+                    .map_err(|error| ReplyFailure {
+                        error,
+                        usage: spent,
+                    })?;
+            match message.and_then(|message| wire::reply(&message)) {
+                Ok(mut reply) => {
+                    reply.usage += spent;
+                    return Ok(reply);
+                }
+                Err(error) => {
+                    spent += usage;
+                    if !error.is_transient() || attempt == STREAM_ATTEMPTS {
+                        return Err(ReplyFailure {
+                            error,
+                            usage: spent,
+                        });
+                    }
+                    tracing::warn!(attempt, %error, "the reply failed, sending again");
                     tokio::time::sleep(STREAM_BACKOFF * attempt).await;
                     attempt += 1;
                 }
-                Err(error) => return Err(error),
             }
         }
     }
+}
+
+async fn stream_once(
+    client: &Client,
+    params: &MessageCreateParams,
+) -> Result<(Result<BetaMessage, AiError>, Usage), AiError> {
+    let call = client.beta().messages().create_stream(params).accumulate();
+    let mut stream = call.await.map_err(failure::of_call)?;
+    let broken = loop {
+        match stream.try_next().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+    let usage = stream.message_so_far().map(wire::usage).unwrap_or_default();
+    let message = match broken {
+        Some(error) => Err(error),
+        None => stream.final_message().await,
+    };
+    Ok((message.map_err(failure::of_stream), usage))
 }

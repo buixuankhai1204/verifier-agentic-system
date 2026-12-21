@@ -122,13 +122,12 @@ pub(super) fn reply(message: &BetaMessage) -> Result<Reply, AiError> {
             input: block["input"].clone(),
         })
         .collect();
-    let usage = serde_json::to_value(&message.usage).map_err(unreadable)?;
     Ok(Reply {
         turn: AssistantTurn(Value::Array(replayable)),
         text,
         tool_calls,
         stop: stop(message)?,
-        usage: total_usage(&usage),
+        usage: usage(message),
         model: message.model.to_string(),
         fell_back: fallback.is_some(),
     })
@@ -150,7 +149,8 @@ fn stop(message: &BetaMessage) -> Result<StopReason, AiError> {
     })
 }
 
-fn total_usage(usage: &Value) -> Usage {
+pub(super) fn usage(message: &BetaMessage) -> Usage {
+    let usage = serde_json::to_value(&message.usage).unwrap_or_default();
     match usage["iterations"].as_array() {
         Some(iterations) if !iterations.is_empty() => {
             iterations
@@ -161,7 +161,7 @@ fn total_usage(usage: &Value) -> Usage {
                     total
                 })
         }
-        _ => one_usage(usage),
+        _ => one_usage(&usage),
     }
 }
 

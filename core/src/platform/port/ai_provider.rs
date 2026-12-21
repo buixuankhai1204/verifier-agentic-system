@@ -96,6 +96,22 @@ impl AiError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{error}")]
+pub struct ReplyFailure {
+    pub error: AiError,
+    pub usage: Usage,
+}
+
+impl From<AiError> for ReplyFailure {
+    fn from(error: AiError) -> Self {
+        Self {
+            error,
+            usage: Usage::default(),
+        }
+    }
+}
+
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait AiProvider: Send + Sync {
@@ -106,5 +122,5 @@ pub trait AiProvider: Send + Sync {
         key: &SecretString,
         prompt: &Prompt,
         history: &[Message],
-    ) -> Result<Reply, AiError>;
+    ) -> Result<Reply, ReplyFailure>;
 }
