@@ -1,7 +1,8 @@
 import { useCallback, useId, useRef, useState } from 'react';
-import { LoadFailed } from '../settings/Status';
+import { done, failed, LoadFailed, Status, type Outcome } from '../settings/Status';
 import { useLoaded } from '../settings/useLoaded';
-import { allFindings, type Finding, type Review, type ReviewStatus, type Severity } from './api';
+import { allFindings, postReview, type Finding, type Review, type ReviewStatus } from './api';
+import { Candidate, Comment, type Drafting } from './Comment';
 
 const statusNames: Record<ReviewStatus, string> = {
   queued: 'Waiting to be reviewed',
@@ -11,13 +12,6 @@ const statusNames: Record<ReviewStatus, string> = {
   posted: 'Posted',
   stale: 'Stale',
   failed: 'Failed',
-};
-
-const severityNames: Record<Severity, string> = {
-  blocker: 'Blocker',
-  shouldFix: 'Should fix',
-  nit: 'Nit',
-  question: 'Question',
 };
 
 const hasDraft: ReadonlySet<ReviewStatus> = new Set(['draft', 'posting', 'posted', 'stale']);
@@ -35,28 +29,90 @@ function explanation({ status, reason, headSha }: Review) {
     return `The last attempt failed: ${reason}`;
   }
   if (status === 'draft' && reason) {
-    return `Last problem: ${reason}`;
+    return `Not posted: ${reason}`;
   }
   return null;
 }
 
-export function ReviewCard({ review }: { review: Review }) {
+interface PostResult {
+  status: ReviewStatus;
+  outcome: Outcome;
+}
+
+function resultOf(review: Review): PostResult {
+  const outcome =
+    review.status === 'posted'
+      ? done('Posted to GitHub.')
+      : failed(explanation(review) ?? 'Not posted.');
+  return { status: review.status, outcome };
+}
+
+export function ReviewCard({ review, changed }: { review: Review; changed: () => void }) {
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [editors, setEditors] = useState(0);
+  const [answered, setAnswered] = useState<{ from: Review; to: Review } | null>(null);
+  const [result, setResult] = useState<PostResult | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const post = useRef<HTMLButtonElement>(null);
   const titleId = useId();
-  const why = explanation(review);
+  const holdId = useId();
+  const current = answered?.from === review ? answered.to : review;
+  const outcome = result?.status === current.status ? result.outcome : null;
+  const why = explanation(current);
+  const held = editors > 0;
+  const draft = current.status === 'draft';
+
+  async function exclusively(work: () => Promise<void>) {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    await work();
+    setBusy(false);
+  }
+
+  const holdPosting = useCallback(() => {
+    setEditors((count) => count + 1);
+    return () => setEditors((count) => count - 1);
+  }, []);
+
+  const send = () =>
+    exclusively(async () => {
+      setPosting(true);
+      setResult(null);
+      try {
+        const sent = await postReview(review.id);
+        if (document.activeElement === post.current) {
+          heading.current?.focus();
+        }
+        setAnswered({ from: review, to: sent });
+        setResult(resultOf(sent));
+      } catch (reason) {
+        setResult({
+          status: review.status,
+          outcome: failed(`Not posted: ${String(reason)}`),
+        });
+      }
+      setPosting(false);
+      changed();
+    });
 
   return (
     <li>
       <article aria-labelledby={titleId}>
-        <h3 id={titleId}>
-          #{review.number} {review.title}
+        <h3 id={titleId} ref={heading} tabIndex={-1}>
+          #{current.number} {current.title}
         </h3>
         <p className="muted">
-          {statusNames[review.status]} · commit {shortSha(review.headSha)}
+          {statusNames[current.status]} · commit {shortSha(current.headSha)}
         </p>
-        {why ? <p className={review.status === 'failed' ? 'danger' : undefined}>{why}</p> : null}
-        {hasDraft.has(review.status) ? (
+        {why && why !== outcome?.text ? (
+          <p className={current.status === 'failed' || draft ? 'danger' : undefined}>{why}</p>
+        ) : null}
+        {hasDraft.has(current.status) ? (
           <>
             <div className="actions">
               <button
@@ -69,16 +125,49 @@ export function ReviewCard({ review }: { review: Review }) {
               >
                 {open ? 'Hide details' : 'Show details'}
               </button>
+              {draft ? (
+                <button
+                  ref={post}
+                  type="button"
+                  aria-describedby={held ? `${titleId} ${holdId}` : titleId}
+                  aria-disabled={busy || held}
+                  onClick={() => {
+                    if (!held) {
+                      void send();
+                    }
+                  }}
+                >
+                  {posting ? 'Posting…' : 'Post review'}
+                </button>
+              ) : null}
             </div>
-            {open ? <Details review={review} focusToggle={() => toggle.current?.focus()} /> : null}
+            {draft && held ? (
+              <p id={holdId} className="muted">
+                Save or cancel the open edit before posting.
+              </p>
+            ) : null}
           </>
+        ) : null}
+        <Status outcome={outcome} />
+        {hasDraft.has(current.status) && open ? (
+          <Details
+            review={current}
+            drafting={draft ? { busy, exclusively, holdPosting, changed } : null}
+            focusToggle={() => toggle.current?.focus()}
+          />
         ) : null}
       </article>
     </li>
   );
 }
 
-function Details({ review, focusToggle }: { review: Review; focusToggle: () => void }) {
+interface DetailsProps {
+  review: Review;
+  drafting: Omit<Drafting, 'focusComments'> | null;
+  focusToggle: () => void;
+}
+
+function Details({ review, drafting, focusToggle }: DetailsProps) {
   const load = useCallback(() => allFindings(review.id), [review]);
   const { loaded, retry } = useLoaded(load);
 
@@ -95,12 +184,7 @@ function Details({ review, focusToggle }: { review: Review; focusToggle: () => v
           }}
         />
       ) : null}
-      {loaded.status === 'ready' ? (
-        <>
-          <Comments findings={loaded.value.filter((one) => one.rejectionReason === null)} />
-          <Rejected findings={loaded.value.filter((one) => one.rejectionReason !== null)} />
-        </>
-      ) : null}
+      {loaded.status === 'ready' ? <Findings found={loaded.value} drafting={drafting} /> : null}
       <Entries title="Files read" entries={review.filesRead} />
       <Entries title="Files skipped" entries={review.filesSkipped} />
       <Entries title="Related code skipped" entries={review.relatedSkipped} />
@@ -110,15 +194,52 @@ function Details({ review, focusToggle }: { review: Review; focusToggle: () => v
   );
 }
 
-function Comments({ findings }: { findings: Finding[] }) {
+function Findings({ found, drafting }: { found: Finding[]; drafting: DetailsProps['drafting'] }) {
+  const [edits, setEdits] = useState<{ from: Finding[]; to: Finding[] } | null>(null);
+  const findings = edits?.from === found ? edits.to : found;
+
+  const apply = (change: (findings: Finding[]) => Finding[]) =>
+    setEdits((last) => ({ from: found, to: change(last?.from === found ? last.to : found) }));
+
   return (
     <>
-      <h4>Comments</h4>
+      <Comments
+        findings={findings.filter((one) => one.rejectionReason === null)}
+        drafting={drafting}
+        saved={(saved) => apply((all) => all.map((one) => (one.id === saved.id ? saved : one)))}
+        removed={(id) => apply((all) => all.filter((one) => one.id !== id))}
+      />
+      <Rejected findings={findings.filter((one) => one.rejectionReason !== null)} />
+    </>
+  );
+}
+
+interface CommentsProps {
+  findings: Finding[];
+  drafting: DetailsProps['drafting'];
+  saved: (finding: Finding) => void;
+  removed: (id: string) => void;
+}
+
+function Comments({ findings, drafting, saved, removed }: CommentsProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusComments = () => heading.current?.focus();
+
+  return (
+    <>
+      <h4 ref={heading} tabIndex={-1}>
+        Comments
+      </h4>
       {findings.length === 0 ? <p className="muted">None.</p> : null}
       <ul>
         {findings.map((finding) => (
           <li key={finding.id}>
-            <Candidate finding={finding} />
+            <Comment
+              finding={finding}
+              drafting={drafting && { ...drafting, focusComments }}
+              saved={saved}
+              removed={() => removed(finding.id)}
+            />
           </li>
         ))}
       </ul>
@@ -139,27 +260,6 @@ function Rejected({ findings }: { findings: Finding[] }) {
           </li>
         ))}
       </ul>
-    </>
-  );
-}
-
-function Candidate({ finding }: { finding: Finding }) {
-  return (
-    <>
-      <p>
-        <strong>{severityNames[finding.severity]}</strong>
-        {finding.path === null ? null : (
-          <>
-            {' '}
-            <code>
-              {finding.path}:{finding.line}
-            </code>
-            {finding.side === 'left' ? ' (removed line)' : null}
-          </>
-        )}
-      </p>
-      <p className="text">{finding.body}</p>
-      {finding.scenario ? <p className="text muted">Scenario: {finding.scenario}</p> : null}
     </>
   );
 }

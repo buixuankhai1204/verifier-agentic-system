@@ -38,7 +38,8 @@
   color: var(--color-accent);
 }
 
-.reviews button:disabled {
+.reviews button:disabled,
+.reviews button[aria-disabled='true'] {
   opacity: 0.6;
   cursor: default;
 }
@@ -81,4 +82,27 @@
 
 .reviews .text {
   white-space: pre-wrap;
+}
+
+.reviews .success {
+  color: var(--color-success);
+}
+
+.reviews form,
+.reviews label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.reviews textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  resize: vertical;
 }

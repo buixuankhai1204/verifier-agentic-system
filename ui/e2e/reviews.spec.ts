@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { capture, mockIpc, type IpcResponses } from './support/evidence';
+import { capture, inTurn, mockIpc, type IpcResponses } from './support/evidence';
 import { emptySettings } from './support/settings';
 
 const review = {
@@ -100,6 +100,70 @@ test('long review text does not scroll sideways at 375 px', async ({ page: brows
 
   await browser.getByRole('button', { name: 'Show details' }).click();
   await expect(browser.getByRole('heading', { name: 'Files read' })).toBeVisible();
+
+  const overflow = await browser.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBe(0);
+});
+
+test('a draft can be edited before it is posted', async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1000, height: 840 });
+  const second = { ...comment, id: 'f3', severity: 'nit', line: 7, scenario: null };
+  await open(browser, {
+    list_reviews: page([review]),
+    list_findings: page([comment, { ...second, body: 'Name the timeout.' }]),
+  });
+
+  await browser.getByRole('button', { name: 'Show details' }).click();
+  await browser.getByRole('button', { name: 'Edit' }).first().click();
+  await browser.getByRole('textbox', { name: 'Comment' }).fill('Expire the session after an hour.');
+
+  await expect(browser.getByRole('button', { name: 'Post review' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await capture(browser, 'review-draft');
+});
+
+test('a posted draft says it is on GitHub', async ({ page: browser }) => {
+  const posted = { ...review, status: 'posted' };
+  await open(browser, {
+    list_reviews: inTurn(page([review]), page([posted])),
+    post_review: posted,
+  });
+
+  await browser.getByRole('button', { name: 'Post review' }).click();
+
+  await expect(browser.getByText('Posted to GitHub.')).toBeVisible();
+  await expect(browser.getByRole('button', { name: 'Post review' })).toHaveCount(0);
+  await capture(browser, 'review-posted');
+});
+
+test('a post that failed says why and can be tried again', async ({ page: browser }) => {
+  const refused = { ...review, reason: 'GitHub refused the review: line 42 is not in the diff' };
+  await open(browser, {
+    list_reviews: inTurn(page([review]), page([refused])),
+    post_review: refused,
+  });
+
+  await browser.getByRole('button', { name: 'Post review' }).click();
+
+  await expect(browser.getByRole('alert')).toContainText('line 42 is not in the diff');
+  await expect(browser.getByRole('button', { name: 'Post review' })).toBeVisible();
+  await capture(browser, 'review-post-failed');
+});
+
+test('a comment can be edited at 375 px without scrolling sideways', async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 375, height: 720 });
+  await open(browser, {
+    list_reviews: page([review]),
+    list_findings: page([{ ...comment, body: 'a'.repeat(200) }]),
+  });
+
+  await browser.getByRole('button', { name: 'Show details' }).click();
+  await browser.getByRole('button', { name: 'Edit' }).click();
+  await expect(browser.getByRole('textbox', { name: 'Comment' })).toBeFocused();
 
   const overflow = await browser.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

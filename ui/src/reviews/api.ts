@@ -32,6 +32,13 @@ export interface Finding {
   body: string;
 }
 
+export const editComment = (findingId: string, body: string) =>
+  invoke<Finding>('edit_comment', { findingId, body });
+
+export const removeComment = (findingId: string) => invoke<null>('remove_comment', { findingId });
+
+export const postReview = (reviewId: string) => invoke<Review>('post_review', { reviewId });
+
 const FINDINGS_PER_CALL = 100;
 
 export const listReviews = (page: number) => invoke<Page<Review>>('list_reviews', { page });

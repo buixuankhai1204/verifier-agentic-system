@@ -42,7 +42,7 @@ export function Reviews() {
             {loaded.value.total === 0 ? <p className="muted">No review yet.</p> : null}
             <ul className="cards">
               {loaded.value.items.map((review) => (
-                <ReviewCard key={review.id} review={review} />
+                <ReviewCard key={review.id} review={review} changed={reload} />
               ))}
             </ul>
             {loaded.value.total > loaded.value.perPage ? (
