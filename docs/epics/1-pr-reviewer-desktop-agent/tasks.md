@@ -367,3 +367,5 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 - 2026-12-21: T3 merged with two diagram findings on D1 open, by the user's decision: delete token, save preferences, update repository and two failure branches are built but not drawn. No requirement or diagram changed.
 - 2026-12-21: T16 merged with one known bypass open, by the user's decision: clean_text does not recognise a closing fence indented 1-3 spaces, so a mention or remote image after it stays live. It must be fixed before T8 posts. No requirement or diagram changed.
 - 2026-12-21: T10 also lists the review passes and prompts, because lessons enter there. T8 must put a finding's path in a code span when posting. No requirement or diagram changed.
+- 2026-12-22: T7 merges with one diagram finding open, by the user's decision: the head-moved failure is built and required by T7 but not drawn in D3.7. No requirement or diagram changed.
+- 2026-12-22: T2-fix added at the user's request: the default review model becomes `claude-sonnet-5-5`, replacing the Opus default in assumption A1. No requirement or diagram changed.
