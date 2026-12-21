@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState, type SyntheticEvent } from 'react';
-import { Pages } from '../Pages';
 import { addRepository, listRepositories, updateRepository, type Repository } from './api';
 import { done, failed, LoadFailed, Status, type Outcome } from './Status';
 import { useLoaded } from './useLoaded';
@@ -33,7 +32,31 @@ export function Repositories() {
               <RepositoryRow key={repository.id} repository={repository} />
             ))}
           </ul>
-          <Pages label="Repository pages" loaded={loaded.value} page={page} show={show} />
+          {loaded.value.total > loaded.value.perPage ? (
+            <nav className="actions" aria-label="Repository pages">
+              <button
+                type="button"
+                className="secondary"
+                disabled={page === 1 || loaded.value.page !== page}
+                onClick={() => show(page - 1)}
+              >
+                Previous page
+              </button>
+              <span>
+                Page {loaded.value.page} of {Math.ceil(loaded.value.total / loaded.value.perPage)}
+              </span>
+              <button
+                type="button"
+                className="secondary"
+                disabled={
+                  page * loaded.value.perPage >= loaded.value.total || loaded.value.page !== page
+                }
+                onClick={() => show(page + 1)}
+              >
+                Next page
+              </button>
+            </nav>
+          ) : null}
         </>
       ) : null}
     </section>

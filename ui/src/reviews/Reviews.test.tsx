@@ -147,16 +147,23 @@ test('hidden details can be closed again', async () => {
 
 test.each([
   ['failed', 'the AI provider rejected the key', 'the AI provider rejected the key'],
-  ['failed', null, 'No reason was recorded.'],
   ['stale', 'an earlier timeout', 'got a new commit after this review of 0123456.'],
   ['queued', 'GitHub is unreachable', 'The last attempt failed: GitHub is unreachable'],
   ['draft', 'GitHub refused the review', 'Last problem: GitHub refused the review'],
-] as const)('a %s review with reason %s says why', async (status, reason, shown) => {
+] as const)('a %s review says why', async (status, reason, shown) => {
   answer({ list_reviews: () => page([review({ status, reason })]) });
 
   render(<Reviews />);
 
   expect(await screen.findByRole('article')).toHaveTextContent(shown);
+});
+
+test('a failed review with no recorded reason says so', async () => {
+  answer({ list_reviews: () => page([review({ status: 'failed', reason: null })]) });
+
+  render(<Reviews />);
+
+  expect(await screen.findByRole('article')).toHaveTextContent('No reason was recorded.');
 });
 
 test.each(['posted', 'stale', 'running'] as const)(

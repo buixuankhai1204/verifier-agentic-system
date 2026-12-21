@@ -1,8 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
-import { Pages } from '../Pages';
 import { LoadFailed } from '../settings/Status';
 import { useLoaded } from '../settings/useLoaded';
-import '../settings/settings.css';
 import { listReviews } from './api';
 import { ReviewCard } from './ReviewCard';
 import './reviews.css';
@@ -47,7 +45,31 @@ export function Reviews() {
                 <ReviewCard key={review.id} review={review} />
               ))}
             </ul>
-            <Pages label="Review pages" loaded={loaded.value} page={page} show={show} />
+            {loaded.value.total > loaded.value.perPage ? (
+              <nav className="actions" aria-label="Review pages">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={page === 1 || loaded.value.page !== page}
+                  onClick={() => show(page - 1)}
+                >
+                  Previous page
+                </button>
+                <span>
+                  Page {loaded.value.page} of {Math.ceil(loaded.value.total / loaded.value.perPage)}
+                </span>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    page * loaded.value.perPage >= loaded.value.total || loaded.value.page !== page
+                  }
+                  onClick={() => show(page + 1)}
+                >
+                  Next page
+                </button>
+              </nav>
+            ) : null}
           </>
         ) : null}
       </section>

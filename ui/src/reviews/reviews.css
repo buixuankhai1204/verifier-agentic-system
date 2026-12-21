@@ -1,5 +1,54 @@
 .reviews {
+  max-width: 40rem;
   margin-block-end: var(--space-6);
+}
+
+.reviews section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.reviews h2,
+.reviews h3,
+.reviews p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reviews .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.reviews button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reviews button.secondary {
+  background: var(--color-surface);
+  color: var(--color-accent);
+}
+
+.reviews button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.reviews .muted {
+  color: var(--color-muted);
+}
+
+.reviews .danger {
+  color: var(--color-danger);
 }
 
 .reviews .cards {
