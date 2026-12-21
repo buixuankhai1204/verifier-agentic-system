@@ -1,10 +1,11 @@
 use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
+use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
 use pr_reviewer_core::domain::pagination::Page;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{Review, ReviewStatus};
 use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
 use pr_reviewer_core::usecase::settings::SavedTokens;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Serialize)]
@@ -271,6 +272,104 @@ impl<T, U: From<T>> From<Page<T>> for PageResponse<U> {
             total: page.total,
             page: page.request.page(),
             per_page: page.request.per_page(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LessonStatusResponse {
+    Proposed,
+    Accepted,
+    Retired,
+}
+
+impl From<LessonStatus> for LessonStatusResponse {
+    fn from(status: LessonStatus) -> Self {
+        match status {
+            LessonStatus::Proposed => Self::Proposed,
+            LessonStatus::Accepted => Self::Accepted,
+            LessonStatus::Retired => Self::Retired,
+        }
+    }
+}
+
+impl From<LessonStatusResponse> for LessonStatus {
+    fn from(status: LessonStatusResponse) -> Self {
+        match status {
+            LessonStatusResponse::Proposed => Self::Proposed,
+            LessonStatusResponse::Accepted => Self::Accepted,
+            LessonStatusResponse::Retired => Self::Retired,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvidenceSourceResponse {
+    File,
+    ReviewComment,
+    IssueComment,
+    Review,
+    Reaction,
+    Commit,
+}
+
+impl From<EvidenceSource> for EvidenceSourceResponse {
+    fn from(source: EvidenceSource) -> Self {
+        match source {
+            EvidenceSource::File => Self::File,
+            EvidenceSource::ReviewComment => Self::ReviewComment,
+            EvidenceSource::IssueComment => Self::IssueComment,
+            EvidenceSource::Review => Self::Review,
+            EvidenceSource::Reaction => Self::Reaction,
+            EvidenceSource::Commit => Self::Commit,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceResponse {
+    source: EvidenceSourceResponse,
+    reference: String,
+    author: Option<String>,
+    excerpt: String,
+}
+
+impl From<Evidence> for EvidenceResponse {
+    fn from(evidence: Evidence) -> Self {
+        Self {
+            source: evidence.source.into(),
+            reference: evidence.reference,
+            author: evidence.author,
+            excerpt: evidence.excerpt,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonResponse {
+    id: Uuid,
+    repository_id: Uuid,
+    status: LessonStatusResponse,
+    text: String,
+    path: Option<String>,
+    evidence: Vec<EvidenceResponse>,
+    created_at: String,
+}
+
+impl From<Lesson> for LessonResponse {
+    fn from(lesson: Lesson) -> Self {
+        Self {
+            id: lesson.id,
+            repository_id: lesson.repository_id,
+            status: lesson.status.into(),
+            text: lesson.text,
+            path: lesson.path,
+            evidence: lesson.evidence.into_iter().map(Into::into).collect(),
+            created_at: lesson.created_at.to_rfc3339(),
         }
     }
 }

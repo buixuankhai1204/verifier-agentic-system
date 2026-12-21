@@ -12,6 +12,7 @@ use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use tauri::{App, Builder, Manager, Runtime};
 
 pub use commands::handler;
+pub use commands::knowledge::LessonFlows;
 pub use commands::reviews::ReviewFlows;
 pub use commands::scanner::{ScanFlows, ScanPorts, start as start_scanning};
 pub use commands::settings::SettingsFlows;
@@ -39,9 +40,11 @@ pub fn shell<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 
 fn compose<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> {
     let directory = app.path().app_data_dir()?;
-    let (settings, reviews, scanner) = tauri::async_runtime::block_on(open_flows(&directory))?;
+    let (settings, reviews, lessons, scanner) =
+        tauri::async_runtime::block_on(open_flows(&directory))?;
     app.manage(settings);
     app.manage(reviews);
+    app.manage(lessons);
     app.manage(scanner);
     start_scanning(app.handle());
     Ok(())
@@ -49,7 +52,7 @@ fn compose<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> {
 
 pub async fn open_flows(
     directory: &Path,
-) -> Result<(SettingsFlows, ReviewFlows, ScanFlows), Box<dyn Error>> {
+) -> Result<(SettingsFlows, ReviewFlows, LessonFlows, ScanFlows), Box<dyn Error>> {
     std::fs::create_dir_all(directory)?;
     let store = Arc::new(SqliteStore::open(&directory.join(DATABASE)).await?);
     let host = Arc::new(GitHub::new()?);
@@ -62,6 +65,7 @@ pub async fn open_flows(
         store.clone(),
         store.clone(),
     );
+    let lessons = LessonFlows::new(store.clone(), store.clone());
     let reviews = ReviewFlows::new(host.clone(), secrets.clone(), store.clone(), store.clone());
     let scanner = ScanFlows::new(ScanPorts {
         ai,
@@ -73,5 +77,5 @@ pub async fn open_flows(
         lessons: store,
     });
     scanner.recover().await?;
-    Ok((settings, reviews, scanner))
+    Ok((settings, reviews, lessons, scanner))
 }

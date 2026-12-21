@@ -1,0 +1,52 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { Page } from '../settings/api';
+
+export type ReviewStatus =
+  'queued' | 'running' | 'draft' | 'posting' | 'posted' | 'stale' | 'failed';
+
+export type Severity = 'blocker' | 'shouldFix' | 'nit' | 'question';
+
+export interface Review {
+  id: string;
+  number: number;
+  title: string;
+  headSha: string;
+  status: ReviewStatus;
+  reason: string | null;
+  summary: string;
+  filesRead: string[];
+  filesSkipped: string[];
+  relatedSkipped: string[];
+  checksApplied: string[];
+  notes: string[];
+}
+
+export interface Finding {
+  id: string;
+  severity: Severity;
+  rejectionReason: string | null;
+  path: string | null;
+  line: number | null;
+  side: 'left' | 'right' | null;
+  scenario: string | null;
+  body: string;
+}
+
+const FINDINGS_PER_CALL = 100;
+
+export const listReviews = (page: number) => invoke<Page<Review>>('list_reviews', { page });
+
+export async function allFindings(reviewId: string) {
+  const findings: Finding[] = [];
+  for (let page = 1; ; page += 1) {
+    const found = await invoke<Page<Finding>>('list_findings', {
+      reviewId,
+      page,
+      perPage: FINDINGS_PER_CALL,
+    });
+    findings.push(...found.items);
+    if (found.items.length === 0 || findings.length >= found.total) {
+      return findings;
+    }
+  }
+}
