@@ -23,9 +23,10 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 | T20 | Show reviews in the window | pr-reviewer | web | T19 | 9 | M | security-reviewer | #40 |
 | T8 | Edit, remove and post in the window | pr-reviewer | web | T20 | 10 | M | security-reviewer, concurrency-reviewer | #12 |
 | T10 | Propose and use lessons | pr-reviewer | job | T7 | 7 | M | security-reviewer, migration-reviewer | #13 |
-| T9 | Scan on a timer and recover | pr-reviewer | job | T8, T10 | 8 | M | concurrency-reviewer | #14 |
+| T21 | Scan, recover and auto-post in the core | pr-reviewer | job | T18, T19, T10 | 10 | M | security-reviewer, concurrency-reviewer | #44 |
+| T9 | Show scanning in the window | pr-reviewer | web | T8, T21 | 11 | S | concurrency-reviewer | #14 |
 | T12 | Add the eval set | pr-reviewer | docs | T10 | 8 | M | security-reviewer | #15 |
-| T11 | Manage lessons in the window | pr-reviewer | web | T9, T10 | 9 | S | security-reviewer | #16 |
+| T11 | Manage lessons in the window | pr-reviewer | web | T10 | 9 | S | security-reviewer | #16 |
 
 Every task also gets the `verifier` and `code-reviewer`. Paths are from the repository root. Tasks citing diagram steps also get the `diagram-conformance-reviewer`. Environment is none everywhere because no compose service is involved: screenshots are taken by Playwright on the browser-rendered UI with Tauri IPC mocked. The core package is `pr-reviewer-core`.
 
@@ -39,9 +40,10 @@ flowchart LR
     T7 --> T18
     T18 & T3 --> T19 --> T20 --> T8
     T7 --> T10
-    T8 & T10 --> T9
+    T19 & T10 --> T21
+    T8 & T21 --> T9
     T10 --> T12
-    T9 & T10 --> T11
+    T10 --> T11
 ```
 
 ## T1 — Scaffold the app and its CI
@@ -348,23 +350,39 @@ flowchart LR
 - **Environment:** none
 - **Out of scope:** the screen (T11)
 
-## T9 — Scan on a timer and recover
+## T21 — Scan, recover and auto-post in the core
 
 - **Goal:** poll watched repositories, queue and run reviews, collect feedback and recover after a restart.
 - **Requirements:** R2, R8, R9, R11, R12, R15
 - **Diagram steps:** D2.1–D2.3, D3.1, D3.6, D3.9–D3.10, D5.1, D5.4
 - **Skill:** none
-- **Files:** `core/src/usecase/scan.rs`, `src-tauri/src/commands/scanner.rs`, `src-tauri/src/lib.rs`, `ui/src/reviews/`, `ui/e2e/`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
+- **Files:** `core/src/usecase/{scan,mod}.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`, `core/tests/`, `src-tauri/src/`, `src-tauri/tests/`
 - **Done when:**
   - [ ] overlapping ticks and a restart never review one head twice
   - [ ] `running` returns to `queued` and `posting` to `draft` at start
   - [ ] one repository failing does not stop the others
-  - [ ] the daily limit stops queueing and the window says so
   - [ ] a matching branch queues, another does not, and a fork from someone without write access does not
-  - [ ] "Review now" queues a failed head again with its attempts reset and is offered for nothing else
   - [ ] each scan runs the learn pass, and a new repository gets the first one
   - [ ] auto-post on posts a fresh draft, a failed or restarted post stays a draft
   - [ ] a second app instance does not start
+  - [ ] the daily limit stops queueing and a command reports it
+  - [ ] a command queues a failed head again with its attempts reset and refuses anything else
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml --workspace`
+- **Evidence:** none (shown by tests)
+- **Environment:** none
+- **Out of scope:** screens (T9)
+
+## T9 — Show scanning in the window
+
+- **Goal:** show scan state, the daily limit and repository errors, and offer Review now.
+- **Requirements:** R2, R11, R15
+- **Diagram steps:** D3.9–D3.10
+- **Skill:** none
+- **Files:** `ui/src/reviews/`, `ui/e2e/`
+- **Done when:**
+  - [ ] the daily limit stops queueing and the window says so
+  - [ ] "Review now" queues a failed head again with its attempts reset and is offered for nothing else
+  - [ ] a repository error is shown for that repository only
 - **Verify:** `npm --prefix ui ci`, `npm --prefix ui run build`, `npm --prefix ui run lint`, `npm --prefix ui run format:check`, `npm --prefix ui run typecheck`, `npm --prefix ui run test`, `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml --workspace`, `npx --prefix ui playwright install chromium`, `E2E_EVIDENCE_DIR="${E2E_EVIDENCE_DIR:-$PWD/docs/epics/1-pr-reviewer-desktop-agent/evidence/T9}" npm --prefix ui run e2e`
 - **Evidence:** `scan-running`, `scan-daily-limit`, `scan-repository-error`, `scan-review-now`
 - **Environment:** none
@@ -423,3 +441,4 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 - 2026-12-22: by the user's decision, T18 looks for an already posted review (D4.5) before the moved-head check (D4.4), so a recovered post is recorded even after a new commit. T18 merges with that diagram order finding open. No requirement or diagram changed.
 - 2026-12-22: T18 merged with diagram findings open, by the user's decision: besides the D4.4/D4.5 order, the failed-read return to draft, the token account read and the early return or refusal at D4.2 are built but not drawn. No requirement or diagram changed.
 - 2026-12-22: T19 merged with one diagram finding open, by the user's decision: editing and removing draft comments before D4.1 is built but not drawn. No requirement or diagram changed.
+- 2026-12-22: at the user's request, work runs in parallel: T9 split into T21 (core and commands) and T9 (window), and T11 no longer waits for T9. T11 may run beside T20 and T21 although they share App.tsx or lib.rs; the later one merges the epic branch in. No requirement or diagram changed.
