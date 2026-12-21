@@ -150,7 +150,7 @@ flowchart LR
 
 - **Goal:** an `AiProvider` port, its `anthropic` crate adapter and the manual tool loop with a budget.
 - **Requirements:** R4, R11
-- **Diagram steps:** D2.9–D2.13, D3.2–D3.5
+- **Diagram steps:** D2.9–D2.10, D2.12–D2.13, D3.4–D3.5
 - **Skill:** none
 - **Files:** `core/src/platform/port/ai_provider.rs`, `core/src/adapter/anthropic/`, `core/src/domain/budget.rs`, `core/src/usecase/agent_loop.rs`
 - **Done when:**
@@ -329,3 +329,4 @@ Changes after approval. Splitting a task or adding a fix task is recorded here; 
 requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 
 - 2026-12-21: T2 split into T2, T14 and T15 because it did not fit one PR. No requirement or diagram changed. T14 also stores the pull request title and the diff side of a finding.
+- 2026-12-21: T6 no longer cites D2.11, D3.2 or D3.3: they are GitHub and git calls outside its files, and T7 already cites all three. No requirement or diagram changed.
