@@ -8,6 +8,17 @@ pub enum Severity {
     Question,
 }
 
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blocker => "blocker",
+            Self::ShouldFix => "should fix",
+            Self::Nit => "nit",
+            Self::Question => "question",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffSide {
     Left,

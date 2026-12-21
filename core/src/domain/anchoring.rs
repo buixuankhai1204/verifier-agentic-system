@@ -290,8 +290,39 @@ fn opening_fence(line: &str) -> Option<&str> {
     (marker.len() >= 3 && plain_info).then_some(marker)
 }
 
+pub fn close_fence(text: &str) -> String {
+    let mut open: Option<&str> = None;
+    for line in text.lines() {
+        match open {
+            Some(marker) if closes(line, marker) => open = None,
+            Some(_) => {}
+            None => open = fence_run(outdented(line)),
+        }
+    }
+    match open {
+        Some(marker) => format!("{}\n{marker}", text.trim_end_matches('\n')),
+        None => text.to_owned(),
+    }
+}
+
+fn outdented(line: &str) -> &str {
+    let content = line.trim_start_matches(' ');
+    if line.len() - content.len() <= 3 {
+        content
+    } else {
+        line
+    }
+}
+
+fn fence_run(line: &str) -> Option<&str> {
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = line.trim_start_matches(mark);
+    let marker = &line[..line.len() - info.len()];
+    (marker.len() >= 3 && !(mark == '`' && info.contains('`'))).then_some(marker)
+}
+
 fn closes(line: &str, marker: &str) -> bool {
-    let line = line.trim_end_matches([' ', '\t']);
+    let line = outdented(line).trim_end_matches([' ', '\t']);
     line.starts_with(marker) && line.chars().all(|c| marker.starts_with(c))
 }
 
@@ -412,6 +443,35 @@ mod tests {
         let mut moved = candidate("I think this panics.");
         moved.location = Some(location);
         anchor(vec![moved], &files(), &[]).findings[0].placement
+    }
+
+    #[test]
+    fn a_fence_closed_with_up_to_three_spaces_leaves_the_text_after_it_cleaned() {
+        for indent in ["", " ", "  ", "   "] {
+            let cleaned = clean_text(&format!("```\ncode\n{indent}```\n@someone ![x](u)"));
+
+            assert!(cleaned.ends_with("\nsomeone [x](u)"), "{cleaned}");
+        }
+        let still_open = "```\ncode\n    ```\n@someone";
+        assert_eq!(clean_text(still_open), still_open);
+    }
+
+    #[test]
+    fn only_a_fence_left_open_gets_a_closing_line() {
+        for (open, closed) in [
+            ("```rust\nlet a = 1;\n", "```rust\nlet a = 1;\n```"),
+            ("   ~~~~ a`b\ncode\n~~~", "   ~~~~ a`b\ncode\n~~~\n~~~~"),
+        ] {
+            assert_eq!(close_fence(open), closed);
+        }
+        for complete in [
+            "```\ncode\n  ```\nafter",
+            "    ```\nindented code",
+            "```a``` inline",
+            "plain",
+        ] {
+            assert_eq!(close_fence(complete), complete);
+        }
     }
 
     #[test]
