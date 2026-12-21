@@ -4,6 +4,7 @@ pub mod learn;
 pub mod lessons;
 pub mod post_review;
 pub mod prompts;
+pub mod review_passes;
 pub mod reviews;
 pub mod run_review;
 pub mod scan;
