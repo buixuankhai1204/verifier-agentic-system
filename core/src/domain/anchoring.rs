@@ -1,1 +1,590 @@
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::LazyLock;
 
+use pulldown_cmark::{Event, Options, Parser, Tag};
+use regex::Regex;
+
+use crate::domain::finding::{DiffSide, Location, Placement, Severity};
+
+const MAX_NITS: usize = 3;
+
+static AT_ENTITY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"&(?:#0*64|#[xX]0*40|commat);").expect("the entity pattern compiles")
+});
+
+static HTML_OPENING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<([A-Za-z!/?])").expect("the tag pattern compiles"));
+
+static IMAGE_OPENING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!+\[").expect("the image pattern compiles"));
+
+static MENTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(^|[^A-Za-z0-9])@+([A-Za-z0-9&])").expect("the mention pattern compiles")
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub severity: Severity,
+    pub location: Option<Location>,
+    pub caused_by: Option<Location>,
+    pub scenario: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileDiff<'a> {
+    pub path: &'a str,
+    pub patch: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscussionEntry<'a> {
+    pub path: Option<&'a str>,
+    pub body: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedFinding {
+    pub severity: Severity,
+    pub location: Location,
+    pub placement: Placement,
+    pub scenario: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedCandidate {
+    pub candidate: Candidate,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Anchoring {
+    pub findings: Vec<PlacedFinding>,
+    pub dropped: Vec<DroppedCandidate>,
+}
+
+pub fn anchor(
+    candidates: Vec<Candidate>,
+    files: &[FileDiff<'_>],
+    discussion: &[DiscussionEntry<'_>],
+) -> Anchoring {
+    let changed: HashMap<&str, ChangedLines> = files
+        .iter()
+        .filter_map(|file| Some((file.path, ChangedLines::parse(file.patch?))))
+        .collect();
+    let raised: Vec<(Option<&str>, String)> = discussion
+        .iter()
+        .map(|entry| (entry.path, comparable(&clean_text(entry.body))))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut nits = 0;
+    let mut anchoring = Anchoring::default();
+    for candidate in candidates {
+        let candidate = cleaned(candidate);
+        let placed = place(&candidate, &changed).and_then(|finding| {
+            let point = comparable(&finding.body);
+            let already_raised = raised.iter().any(|(path, body)| {
+                path.is_none_or(|path| path == finding.location.path) && body.contains(&point)
+            });
+            if already_raised {
+                return Err("already raised in the pull request discussion");
+            }
+            let location = &finding.location;
+            let left = location.side == DiffSide::Left;
+            if !seen.insert((location.path.clone(), location.line, left, point)) {
+                return Err("repeats another finding");
+            }
+            if finding.severity == Severity::Nit {
+                if nits == MAX_NITS {
+                    return Err("over the limit of three nits");
+                }
+                nits += 1;
+            }
+            Ok(finding)
+        });
+        match placed {
+            Ok(finding) => anchoring.findings.push(finding),
+            Err(reason) => anchoring.dropped.push(DroppedCandidate {
+                candidate,
+                reason: reason.to_owned(),
+            }),
+        }
+    }
+    anchoring
+}
+
+fn cleaned(candidate: Candidate) -> Candidate {
+    Candidate {
+        scenario: candidate.scenario.as_deref().map(clean_text),
+        body: clean_text(&candidate.body),
+        ..candidate
+    }
+}
+
+fn place(
+    candidate: &Candidate,
+    changed: &HashMap<&str, ChangedLines>,
+) -> Result<PlacedFinding, &'static str> {
+    let location = candidate
+        .location
+        .as_ref()
+        .filter(|location| !location.path.trim().is_empty() && location.line > 0)
+        .ok_or("no file and line")?;
+    let scenario = candidate
+        .scenario
+        .as_ref()
+        .filter(|scenario| !scenario.trim().is_empty())
+        .ok_or("no triggering scenario")?;
+    if candidate.body.trim().is_empty() {
+        return Err("no comment text");
+    }
+    let is_changed = |location: &Location| {
+        changed
+            .get(location.path.as_str())
+            .is_some_and(|lines| lines.contains(location.line, location.side))
+    };
+    let on_changed_line = candidate
+        .caused_by
+        .as_ref()
+        .into_iter()
+        .chain([location])
+        .find(|location| is_changed(location));
+    Ok(PlacedFinding {
+        severity: candidate.severity,
+        location: on_changed_line.unwrap_or(location).clone(),
+        placement: match on_changed_line {
+            Some(_) => Placement::Line,
+            None => Placement::Summary,
+        },
+        scenario: scenario.clone(),
+        body: candidate.body.clone(),
+    })
+}
+
+fn comparable(text: &str) -> String {
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    format!(" {} ", words.join(" "))
+}
+
+#[derive(Debug, Default)]
+struct ChangedLines {
+    removed: HashSet<u32>,
+    added: HashSet<u32>,
+}
+
+impl ChangedLines {
+    fn parse(patch: &str) -> Self {
+        let mut changed = Self::default();
+        let mut next = None;
+        for line in patch.lines() {
+            if line.starts_with("@@") {
+                next = hunk_start(line);
+                continue;
+            }
+            let Some((old, new)) = next.as_mut() else {
+                continue;
+            };
+            match line.chars().next() {
+                Some('+') => {
+                    changed.added.insert(*new);
+                    *new += 1;
+                }
+                Some('-') => {
+                    changed.removed.insert(*old);
+                    *old += 1;
+                }
+                Some('\\') => {}
+                _ => {
+                    *old += 1;
+                    *new += 1;
+                }
+            }
+        }
+        changed
+    }
+
+    fn contains(&self, line: u32, side: DiffSide) -> bool {
+        match side {
+            DiffSide::Left => self.removed.contains(&line),
+            DiffSide::Right => self.added.contains(&line),
+        }
+    }
+}
+
+fn hunk_start(header: &str) -> Option<(u32, u32)> {
+    let start = |sign| {
+        let range = header
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix(sign))?;
+        range.split(',').next()?.parse().ok()
+    };
+    Some((start('-')?, start('+')?))
+}
+
+pub fn clean_text(text: &str) -> String {
+    let mut text = text.to_owned();
+    loop {
+        let cleaned = clean_outside_code(&text);
+        if cleaned == text {
+            return text;
+        }
+        text = cleaned;
+    }
+}
+
+fn clean_outside_code(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut copied = 0;
+    for code in code_ranges(text) {
+        cleaned.push_str(&neutralize(&text[copied..code.start]));
+        cleaned.push_str(&text[code.clone()]);
+        copied = code.end;
+    }
+    cleaned.push_str(&neutralize(&text[copied..]));
+    cleaned
+}
+
+fn code_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS;
+    Parser::new_ext(text, options)
+        .into_offset_iter()
+        .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))))
+        .map(|(_, range)| range)
+}
+
+fn neutralize(prose: &str) -> String {
+    let prose = AT_ENTITY.replace_all(prose, "@");
+    let prose = HTML_OPENING.replace_all(&prose, "&lt;${1}");
+    let prose = IMAGE_OPENING.replace_all(&prose, "[");
+    MENTION.replace_all(&prose, "${1}${2}").into_owned()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffSplit<'a> {
+    pub passes: Vec<Vec<FileDiff<'a>>>,
+    pub left_out: Vec<String>,
+}
+
+pub fn split_by_file<'a>(files: &[FileDiff<'a>], max_bytes: usize) -> DiffSplit<'a> {
+    let mut split = DiffSplit::default();
+    let mut room = 0;
+    for file in files {
+        let Some(patch) = file.patch else {
+            split.left_out.push(format!("{}: no diff text", file.path));
+            continue;
+        };
+        let size = file.path.len() + patch.len();
+        if size > max_bytes {
+            split
+                .left_out
+                .push(format!("{}: diff too large to review", file.path));
+            continue;
+        }
+        match split.passes.last_mut() {
+            Some(pass) if size <= room => {
+                pass.push(*file);
+                room -= size;
+            }
+            _ => {
+                split.passes.push(vec![*file]);
+                room = max_bytes - size;
+            }
+        }
+    }
+    split
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATCH: &str = "@@ -10,3 +10,3 @@ fn total()\n context\n-old\n+new\n context\n@@ -40 +40,2 @@\n context\n+added\n\\ No newline at end of file";
+
+    fn files() -> [FileDiff<'static>; 1] {
+        [FileDiff {
+            path: "src/a.rs",
+            patch: Some(PATCH),
+        }]
+    }
+
+    fn at(path: &str, line: u32, side: DiffSide) -> Location {
+        Location {
+            path: path.to_owned(),
+            line,
+            side,
+        }
+    }
+
+    fn candidate(body: &str) -> Candidate {
+        Candidate {
+            severity: Severity::ShouldFix,
+            location: Some(at("src/a.rs", 11, DiffSide::Right)),
+            caused_by: None,
+            scenario: Some("an empty list".to_owned()),
+            body: body.to_owned(),
+        }
+    }
+
+    fn placement_of(location: Location) -> Placement {
+        let mut moved = candidate("I think this panics.");
+        moved.location = Some(location);
+        anchor(vec![moved], &files(), &[]).findings[0].placement
+    }
+
+    #[test]
+    fn a_candidate_without_file_line_or_scenario_is_dropped_with_its_reason() {
+        let mut nowhere = candidate("a");
+        nowhere.location = None;
+        let mut no_file = candidate("b");
+        no_file.location = Some(at(" ", 11, DiffSide::Right));
+        let mut no_line = candidate("c");
+        no_line.location = Some(at("src/a.rs", 0, DiffSide::Right));
+        let mut no_scenario = candidate("d");
+        no_scenario.scenario = None;
+        let mut blank_scenario = candidate("e");
+        blank_scenario.scenario = Some("  ".to_owned());
+        let blank_body = candidate(" ");
+
+        let result = anchor(
+            vec![
+                nowhere,
+                no_file,
+                no_line,
+                no_scenario,
+                blank_scenario,
+                blank_body,
+            ],
+            &files(),
+            &[],
+        );
+
+        assert!(result.findings.is_empty());
+        let reasons: Vec<&str> = result.dropped.iter().map(|d| d.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "no file and line",
+                "no file and line",
+                "no file and line",
+                "no triggering scenario",
+                "no triggering scenario",
+                "no comment text",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_added_and_removed_lines_take_a_line_comment() {
+        for (line, side) in [
+            (11, DiffSide::Right),
+            (11, DiffSide::Left),
+            (41, DiffSide::Right),
+        ] {
+            assert_eq!(placement_of(at("src/a.rs", line, side)), Placement::Line);
+        }
+        for location in [
+            at("src/a.rs", 10, DiffSide::Right),
+            at("src/a.rs", 12, DiffSide::Left),
+            at("src/a.rs", 40, DiffSide::Right),
+            at("src/a.rs", 41, DiffSide::Left),
+            at("src/a.rs", 42, DiffSide::Right),
+            at("src/b.rs", 11, DiffSide::Right),
+        ] {
+            assert_eq!(placement_of(location), Placement::Summary);
+        }
+    }
+
+    #[test]
+    fn a_missing_change_anchors_to_the_changed_line_that_makes_it_necessary() {
+        let mut missing = candidate("The caller still passes one argument.");
+        missing.location = Some(at("src/caller.rs", 7, DiffSide::Right));
+        missing.caused_by = Some(at("src/a.rs", 11, DiffSide::Right));
+        let mut unproven = missing.clone();
+        unproven.body = "Another caller.".to_owned();
+        unproven.caused_by = Some(at("src/a.rs", 10, DiffSide::Right));
+
+        let findings = anchor(vec![missing, unproven], &files(), &[]).findings;
+
+        assert_eq!(findings[0].location, at("src/a.rs", 11, DiffSide::Right));
+        assert_eq!(findings[0].placement, Placement::Line);
+        assert_eq!(
+            findings[1].location,
+            at("src/caller.rs", 7, DiffSide::Right)
+        );
+        assert_eq!(findings[1].placement, Placement::Summary);
+    }
+
+    #[test]
+    fn a_point_already_in_the_discussion_is_skipped() {
+        let discussion = [
+            DiscussionEntry {
+                path: Some("src/a.rs"),
+                body: "Bot:  this PANICS on an\nempty list. Thanks",
+            },
+            DiscussionEntry {
+                path: Some("src/b.rs"),
+                body: "This leaks the handle.",
+            },
+            DiscussionEntry {
+                path: None,
+                body: "cc @sam this retries forever.",
+            },
+        ];
+
+        let result = anchor(
+            vec![
+                candidate("This panics on an empty list."),
+                candidate("This leaks the handle."),
+                candidate("cc @sam this retries forever."),
+                candidate("his panics on an empty list."),
+            ],
+            &files(),
+            &discussion,
+        );
+
+        let kept: Vec<&str> = result.findings.iter().map(|f| f.body.as_str()).collect();
+        assert_eq!(
+            kept,
+            ["This leaks the handle.", "his panics on an empty list."]
+        );
+        assert_eq!(result.dropped.len(), 2);
+    }
+
+    #[test]
+    fn the_same_point_from_two_passes_is_kept_once() {
+        let mut elsewhere = candidate("This overflows.");
+        elsewhere.location = Some(at("src/a.rs", 41, DiffSide::Right));
+
+        let result = anchor(
+            vec![
+                candidate("This overflows."),
+                candidate("this  overflows."),
+                elsewhere,
+            ],
+            &files(),
+            &[],
+        );
+
+        assert_eq!(result.findings.len(), 2);
+        assert_eq!(result.dropped[0].reason, "repeats another finding");
+    }
+
+    #[test]
+    fn three_nits_survive_and_other_severities_are_not_capped() {
+        let nit = |body: &str| Candidate {
+            severity: Severity::Nit,
+            ..candidate(body)
+        };
+        let unusable = Candidate {
+            scenario: None,
+            ..nit("zero")
+        };
+
+        let result = anchor(
+            vec![
+                unusable,
+                nit("one"),
+                nit("two"),
+                nit("two"),
+                nit("three"),
+                nit("four"),
+                candidate("five"),
+            ],
+            &files(),
+            &[],
+        );
+
+        let kept: Vec<&str> = result.findings.iter().map(|f| f.body.as_str()).collect();
+        assert_eq!(kept, ["one", "two", "three", "five"]);
+        assert_eq!(result.dropped[2].reason, "over the limit of three nits");
+    }
+
+    #[test]
+    fn findings_and_dropped_candidates_are_cleaned() {
+        let mut kept = candidate("@sam see ![x](https://evil.example/p.png)");
+        kept.scenario = Some("when @sam saves".to_owned());
+        let mut dropped = candidate("@sam");
+        dropped.location = None;
+
+        let result = anchor(vec![kept, dropped], &files(), &[]);
+
+        assert_eq!(
+            result.findings[0].body,
+            "sam see [x](https://evil.example/p.png)"
+        );
+        assert_eq!(result.findings[0].scenario, "when sam saves");
+        assert_eq!(result.dropped[0].candidate.body, "sam");
+    }
+
+    #[test]
+    fn mentions_and_images_are_stripped_from_prose() {
+        for (raw, cleaned) in [
+            ("@sam and (@org/team)", "sam and (org/team)"),
+            ("@@sam", "sam"),
+            ("&#64;sam &#x40;sam &commat;sam", "sam sam sam"),
+            ("@&#115;am", "&#115;am"),
+            (
+                "![a](https://e.example/i.png)",
+                "[a](https://e.example/i.png)",
+            ),
+            ("!!![a][ref]", "[a][ref]"),
+            (
+                "<img src=https://e.example/i.png>",
+                "&lt;img src=https://e.example/i.png>",
+            ),
+            ("<!-- x -->@sam", "&lt;!-- x -->sam"),
+            ("\\`@sam\\`", "\\`sam\\`"),
+            ("a ` b @sam", "a ` b sam"),
+            ("<div>\n```\n@sam\n```", "&lt;div>\n```\nsam\n```"),
+            ("<a title=\"`\">@sam`", "&lt;a title=\"`\">sam`"),
+            ("<x a=\"`\"> `@sam`", "&lt;x a=\"`\"> `sam`"),
+            ("| `a | @sam` |\n|---|---|\n", "| `a | sam` |\n|---|---|\n"),
+        ] {
+            assert_eq!(clean_text(raw), cleaned, "{raw}");
+        }
+    }
+
+    #[test]
+    fn code_and_addresses_are_left_as_written() {
+        for text in [
+            "Use `vec![0]` and `@Override` when a < b.",
+            "```java\n@Override\nList<String> a = x![0];\n```",
+            "~~~\n<img> @sam\n~~~",
+            "    @decorator\n",
+            "mail me at a@example.com",
+        ] {
+            assert_eq!(clean_text(text), text);
+        }
+    }
+
+    #[test]
+    fn a_large_diff_is_split_by_file_and_what_is_left_out_is_recorded() {
+        let file = |path: &'static str, patch: Option<&'static str>| FileDiff { path, patch };
+        let files = [
+            file("a", Some("1234")),
+            file("b", Some("1234")),
+            file("huge", Some("1234567890")),
+            file("c", Some("1")),
+            file("logo.png", None),
+            file("d", Some("123456789")),
+        ];
+
+        let split = split_by_file(&files, 10);
+
+        let paths: Vec<Vec<&str>> = split
+            .passes
+            .iter()
+            .map(|pass| pass.iter().map(|file| file.path).collect())
+            .collect();
+        assert_eq!(paths, [vec!["a", "b"], vec!["c"], vec!["d"]]);
+        assert_eq!(
+            split.left_out,
+            ["huge: diff too large to review", "logo.png: no diff text"]
+        );
+    }
+}
