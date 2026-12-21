@@ -35,17 +35,16 @@ function explanation({ status, reason, headSha }: Review) {
 }
 
 interface PostResult {
-  status: ReviewStatus | null;
-  asked: Review;
+  status: ReviewStatus;
   outcome: Outcome;
 }
 
-function resultOf(asked: Review, review: Review): PostResult {
+function resultOf(review: Review): PostResult {
   const outcome =
     review.status === 'posted'
       ? done('Posted to GitHub.')
       : failed(explanation(review) ?? 'Not posted.');
-  return { status: review.status, asked, outcome };
+  return { status: review.status, outcome };
 }
 
 export function ReviewCard({ review, changed }: { review: Review; changed: () => void }) {
@@ -61,11 +60,7 @@ export function ReviewCard({ review, changed }: { review: Review; changed: () =>
   const titleId = useId();
   const holdId = useId();
   const current = answered?.from === review ? answered.to : review;
-  if (result && result.status === null && result.asked !== review) {
-    setResult({ ...result, status: review.status });
-  }
-  const outcome =
-    result && (result.status === null || result.status === current.status) ? result.outcome : null;
+  const outcome = result?.status === current.status ? result.outcome : null;
   const why = explanation(current);
   const held = editors > 0;
   const draft = current.status === 'draft';
@@ -94,11 +89,10 @@ export function ReviewCard({ review, changed }: { review: Review; changed: () =>
           heading.current?.focus();
         }
         setAnswered({ from: review, to: sent });
-        setResult(resultOf(review, sent));
+        setResult(resultOf(sent));
       } catch (reason) {
         setResult({
-          status: null,
-          asked: review,
+          status: review.status,
           outcome: failed(`Not posted: ${String(reason)}`),
         });
       }

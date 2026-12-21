@@ -293,39 +293,47 @@ test('a failed post can be tried again', async () => {
 });
 
 test('a refused post says why and reads the review again', async () => {
-  let refused = false;
+  let lists = 0;
   draftWith({
-    list_reviews: () => page([review({ status: refused ? 'posting' : 'draft' })]),
-    post_review: () => {
-      refused = true;
-      return Promise.reject('the review is already being posted');
+    list_reviews: () => {
+      lists += 1;
+      return page([review()]);
     },
+    post_review: refuse('the review is already being posted'),
   });
   await openDraft();
 
   fireEvent.click(button('Post review'));
 
-  await waitFor(() => expect(screen.getByRole('article')).toHaveTextContent('Posting ·'));
+  await waitFor(() => expect(lists).toBe(2));
   expect(screen.getByRole('alert')).toHaveTextContent(
     'Not posted: the review is already being posted',
   );
 });
 
-test('a refused post is dropped once a refresh shows another state', async () => {
-  let lists = 0;
-  draftWith({
-    list_reviews: () => page([review((lists += 1) < 3 ? {} : { status: 'posted' })]),
-    post_review: refuse('no GitHub token is saved'),
-  });
-  await openDraft();
-  fireEvent.click(button('Post review'));
-  await screen.findByRole('alert');
-  await waitFor(() => expect(lists).toBe(2));
+test.each([
+  ['stale', 'Stale ·'],
+  ['posted', 'Posted ·'],
+  ['posting', 'Posting ·'],
+] as const)(
+  'a refused post is dropped when the review read after it is %s',
+  async (status, shown) => {
+    let refused = false;
+    draftWith({
+      list_reviews: () => page([review(refused ? { status } : {})]),
+      post_review: () => {
+        refused = true;
+        return Promise.reject('the review is no longer a draft');
+      },
+    });
+    await openDraft();
 
-  fireEvent.click(button('Refresh reviews'));
+    fireEvent.click(button('Post review'));
 
-  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
-});
+    await waitFor(() => expect(screen.getByRole('article')).toHaveTextContent(shown));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  },
+);
 
 test('an old post result is dropped once a refresh shows another state', async () => {
   let lists = 0;
