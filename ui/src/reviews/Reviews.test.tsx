@@ -149,7 +149,7 @@ test.each([
   ['failed', 'the AI provider rejected the key', 'the AI provider rejected the key'],
   ['stale', 'an earlier timeout', 'got a new commit after this review of 0123456.'],
   ['queued', 'GitHub is unreachable', 'The last attempt failed: GitHub is unreachable'],
-  ['draft', 'GitHub refused the review', 'Last problem: GitHub refused the review'],
+  ['draft', 'GitHub refused the review', 'Not posted: GitHub refused the review'],
 ] as const)('a %s review says why', async (status, reason, shown) => {
   answer({ list_reviews: () => page([review({ status, reason })]) });
 
