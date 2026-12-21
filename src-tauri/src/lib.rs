@@ -11,6 +11,7 @@ use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use tauri::{App, Manager, Runtime};
 
 pub use commands::handler;
+pub use commands::reviews::ReviewFlows;
 pub use commands::settings::SettingsFlows;
 
 const DATABASE: &str = "pr-reviewer.sqlite";
@@ -25,18 +26,24 @@ pub fn run() {
 
 fn compose<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> {
     let directory = app.path().app_data_dir()?;
-    app.manage(tauri::async_runtime::block_on(open_flows(&directory))?);
+    let (settings, reviews) = tauri::async_runtime::block_on(open_flows(&directory))?;
+    app.manage(settings);
+    app.manage(reviews);
     Ok(())
 }
 
-pub async fn open_flows(directory: &Path) -> Result<SettingsFlows, Box<dyn Error>> {
+pub async fn open_flows(directory: &Path) -> Result<(SettingsFlows, ReviewFlows), Box<dyn Error>> {
     std::fs::create_dir_all(directory)?;
     let store = Arc::new(SqliteStore::open(&directory.join(DATABASE)).await?);
-    Ok(SettingsFlows::new(
+    let host = Arc::new(GitHub::new()?);
+    let secrets = Arc::new(Keychain::platform()?);
+    let settings = SettingsFlows::new(
         Arc::new(AnthropicProvider::new()?),
-        Arc::new(GitHub::new()?),
-        Arc::new(Keychain::platform()?),
+        host.clone(),
+        secrets.clone(),
         store.clone(),
-        store,
-    ))
+        store.clone(),
+    );
+    let reviews = ReviewFlows::new(host, secrets, store.clone(), store);
+    Ok((settings, reviews))
 }

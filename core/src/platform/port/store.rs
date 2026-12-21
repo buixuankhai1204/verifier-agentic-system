@@ -86,4 +86,15 @@ pub trait Store: Send + Sync {
         review_id: Uuid,
         page: PageRequest,
     ) -> Result<Page<Finding>, StoreError>;
+
+    async fn finding(&self, tx: &mut Tx, id: Uuid) -> Result<Option<Finding>, StoreError>;
+
+    async fn update_finding_body(
+        &self,
+        tx: &mut Tx,
+        id: Uuid,
+        body: &str,
+    ) -> Result<(), StoreError>;
+
+    async fn delete_finding(&self, tx: &mut Tx, id: Uuid) -> Result<(), StoreError>;
 }

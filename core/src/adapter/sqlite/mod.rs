@@ -151,6 +151,23 @@ impl Store for SqliteStore {
     ) -> Result<Page<Finding>, StoreError> {
         findings::list(connection(tx)?, review_id, page).await
     }
+
+    async fn finding(&self, tx: &mut Tx, id: Uuid) -> Result<Option<Finding>, StoreError> {
+        findings::find(connection(tx)?, id).await
+    }
+
+    async fn update_finding_body(
+        &self,
+        tx: &mut Tx,
+        id: Uuid,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        findings::update_body(connection(tx)?, id, body).await
+    }
+
+    async fn delete_finding(&self, tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
+        findings::delete(connection(tx)?, id).await
+    }
 }
 
 fn integer<T, U>(value: T) -> Result<U, StoreError>

@@ -64,6 +64,47 @@ pub(super) async fn list(
     })
 }
 
+pub(super) async fn find(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Option<Finding>, StoreError> {
+    sqlx::query("SELECT * FROM findings WHERE id = ?")
+        .bind(id)
+        .fetch_optional(connection)
+        .await?
+        .as_ref()
+        .map(read)
+        .transpose()
+}
+
+pub(super) async fn update_body(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    body: &str,
+) -> Result<(), StoreError> {
+    let updated = sqlx::query("UPDATE findings SET body = ? WHERE id = ?")
+        .bind(body)
+        .bind(id)
+        .execute(connection)
+        .await?;
+    changed(updated.rows_affected())
+}
+
+pub(super) async fn delete(connection: &mut SqliteConnection, id: Uuid) -> Result<(), StoreError> {
+    let deleted = sqlx::query("DELETE FROM findings WHERE id = ?")
+        .bind(id)
+        .execute(connection)
+        .await?;
+    changed(deleted.rows_affected())
+}
+
+fn changed(rows: u64) -> Result<(), StoreError> {
+    if rows == 0 {
+        return Err(StoreError::NotFound);
+    }
+    Ok(())
+}
+
 fn read(row: &SqliteRow) -> Result<Finding, StoreError> {
     let verdict = match row.try_get("verdict")? {
         "confirmed" => Verdict::Confirmed,

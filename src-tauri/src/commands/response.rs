@@ -1,5 +1,7 @@
+use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::pagination::Page;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
+use pr_reviewer_core::domain::review::{Review, ReviewStatus};
 use pr_reviewer_core::usecase::settings::SavedTokens;
 use serde::Serialize;
 use uuid::Uuid;
@@ -56,6 +58,162 @@ impl From<Repository> for RepositoryResponse {
             name: repository.name,
             branch_pattern: repository.branch_pattern,
             auto_post: repository.auto_post,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusResponse {
+    Queued,
+    Running,
+    Draft,
+    Posting,
+    Posted,
+    Stale,
+    Failed,
+}
+
+impl From<ReviewStatus> for StatusResponse {
+    fn from(status: ReviewStatus) -> Self {
+        match status {
+            ReviewStatus::Queued => Self::Queued,
+            ReviewStatus::Running => Self::Running,
+            ReviewStatus::Draft => Self::Draft,
+            ReviewStatus::Posting => Self::Posting,
+            ReviewStatus::Posted => Self::Posted,
+            ReviewStatus::Stale => Self::Stale,
+            ReviewStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewResponse {
+    id: Uuid,
+    repository_id: Uuid,
+    number: u64,
+    title: String,
+    head_sha: String,
+    created_at: String,
+    status: StatusResponse,
+    reason: Option<String>,
+    summary: String,
+    files_read: Vec<String>,
+    files_skipped: Vec<String>,
+    related_skipped: Vec<String>,
+    checks_applied: Vec<String>,
+    notes: Vec<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    served_models: Vec<String>,
+}
+
+impl From<Review> for ReviewResponse {
+    fn from(review: Review) -> Self {
+        let state = review.state().clone();
+        Self {
+            id: state.id,
+            repository_id: state.repository_id,
+            number: state.number,
+            title: state.title,
+            head_sha: state.head_sha,
+            created_at: state.created_at.to_rfc3339(),
+            status: state.status.into(),
+            reason: state.reason,
+            summary: state.summary,
+            files_read: state.coverage.files_read,
+            files_skipped: state.coverage.files_skipped,
+            related_skipped: state.coverage.related_skipped,
+            checks_applied: state.coverage.checks_applied,
+            notes: state.coverage.notes,
+            input_tokens: state.usage.input_tokens,
+            output_tokens: state.usage.output_tokens,
+            served_models: state.served_models,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeverityResponse {
+    Blocker,
+    ShouldFix,
+    Nit,
+    Question,
+}
+
+impl From<Severity> for SeverityResponse {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Blocker => Self::Blocker,
+            Severity::ShouldFix => Self::ShouldFix,
+            Severity::Nit => Self::Nit,
+            Severity::Question => Self::Question,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SideResponse {
+    Left,
+    Right,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlacementResponse {
+    Line,
+    Summary,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindingResponse {
+    id: Uuid,
+    review_id: Uuid,
+    severity: SeverityResponse,
+    rejection_reason: Option<String>,
+    path: Option<String>,
+    line: Option<u32>,
+    side: Option<SideResponse>,
+    placement: PlacementResponse,
+    scenario: Option<String>,
+    body: String,
+}
+
+impl From<Finding> for FindingResponse {
+    fn from(finding: Finding) -> Self {
+        let (path, line, side) = match finding.location {
+            Some(location) => (
+                Some(location.path),
+                Some(location.line),
+                Some(match location.side {
+                    DiffSide::Left => SideResponse::Left,
+                    DiffSide::Right => SideResponse::Right,
+                }),
+            ),
+            None => (None, None, None),
+        };
+        Self {
+            id: finding.id,
+            review_id: finding.review_id,
+            severity: finding.severity.into(),
+            rejection_reason: match finding.verdict {
+                Verdict::Confirmed => None,
+                Verdict::Rejected { reason } => Some(reason),
+            },
+            path,
+            line,
+            side,
+            placement: match finding.placement {
+                Placement::Line => PlacementResponse::Line,
+                Placement::Summary => PlacementResponse::Summary,
+            },
+            scenario: finding.scenario,
+            body: finding.body,
         }
     }
 }
