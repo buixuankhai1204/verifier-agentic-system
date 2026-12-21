@@ -242,6 +242,21 @@ impl CodeHost for GitHub {
         }
     }
 
+    async fn head_commit(
+        &self,
+        token: &SecretString,
+        repo: &RepoName,
+    ) -> Result<String, CodeHostError> {
+        let mut url = self.repo_url(repo, &["commits"])?;
+        url.query_pairs_mut().append_pair("per_page", "1");
+        let newest: Vec<wire::PullCommit> = self.get(token, url).await?;
+        newest
+            .into_iter()
+            .next()
+            .map(|commit| Commit::from(commit).sha)
+            .ok_or_else(|| CodeHostError::NotFound("the repository has no commit".to_owned()))
+    }
+
     async fn open_pull_requests(
         &self,
         token: &SecretString,

@@ -158,7 +158,7 @@ pub(super) async fn list(
     })
 }
 
-fn read(row: &SqliteRow) -> Result<Review, StoreError> {
+pub(super) fn read(row: &SqliteRow) -> Result<Review, StoreError> {
     let coverage: String = row.try_get("coverage")?;
     let served_models: String = row.try_get("served_models")?;
     let github = match row.try_get::<Option<i64>, _>("github_review_id")? {

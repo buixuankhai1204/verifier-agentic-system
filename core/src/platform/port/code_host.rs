@@ -153,6 +153,12 @@ pub enum CodeHostError {
 pub trait CodeHost: Send + Sync {
     async fn check_token(&self, token: &SecretString) -> Result<TokenCheck, CodeHostError>;
 
+    async fn head_commit(
+        &self,
+        token: &SecretString,
+        repo: &RepoName,
+    ) -> Result<String, CodeHostError>;
+
     async fn open_pull_requests(
         &self,
         token: &SecretString,
