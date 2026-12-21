@@ -77,6 +77,18 @@ test('a running scan is shown and the state follows it until it ends', async () 
   expect(asked).toBe(3);
 });
 
+test('leaving drops the pending ask for the scan state', async () => {
+  vi.useFakeTimers();
+  answer();
+  const { unmount } = render(<Scanning />);
+  await wait(0);
+  expect(vi.getTimerCount()).toBe(1);
+
+  unmount();
+
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test('the daily limit is said for the repository that reached it', async () => {
   answer({
     list_repositories: watching,
