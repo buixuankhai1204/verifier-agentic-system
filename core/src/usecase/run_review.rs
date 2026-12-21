@@ -5,9 +5,9 @@ use std::time::Duration;
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
-use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text};
+use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text, close_fence};
 use crate::domain::budget::{TokenBudget, Usage};
-use crate::domain::finding::{Finding, Placement, Severity, Verdict};
+use crate::domain::finding::{Finding, Placement, Verdict};
 use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::repository::{Repository, Settings};
@@ -453,18 +453,21 @@ pub fn summary_of(findings: &[Finding]) -> String {
             finding.verdict == Verdict::Confirmed && finding.placement == Placement::Summary
         })
         .map(|finding| {
-            let severity = match finding.severity {
-                Severity::Blocker => "blocker",
-                Severity::ShouldFix => "should fix",
-                Severity::Nit => "nit",
-                Severity::Question => "question",
-            };
+            let severity = finding.severity.label();
             let place = finding
                 .location
                 .as_ref()
-                .map(|location| format!(" `{}:{}`", location.path, location.line))
+                .map(|location| {
+                    let path = location
+                        .path
+                        .replace(|c: char| c == '`' || c.is_control(), "'");
+                    format!(" `{path}:{}`", location.line)
+                })
                 .unwrap_or_default();
-            format!("**{severity}**{place}\n\n{}", finding.body)
+            close_fence(&clean_text(&format!(
+                "**{severity}**{place}\n\n{}",
+                finding.body
+            )))
         })
         .collect();
     clean_text(&entries.join("\n\n"))
@@ -481,6 +484,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::domain::finding::Severity;
     use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
@@ -1305,8 +1309,10 @@ mod tests {
             finding("```\n@someone ![x](https://host/p)\n```"),
         ]);
 
-        assert!(!summary.contains("@someone"), "{summary}");
-        assert!(!summary.contains("!["), "{summary}");
+        assert_eq!(
+            summary,
+            "**nit**\n\nOpen:\n```\n```\n\n**nit**\n\n```\n@someone ![x](https://host/p)\n```"
+        );
     }
 
     #[tokio::test(start_paused = true)]
