@@ -11,6 +11,7 @@ name = "pr_reviewer_lib"
 [dependencies]
 chrono.workspace = true
 pr-reviewer-core = { path = "../core" }
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
@@ -24,3 +25,10 @@ uuid.workspace = true
 
 [build-dependencies]
 tauri-build.workspace = true
+
+[dev-dependencies]
+anthropic = { workspace = true, features = ["test-util"] }
+keyring-core.workspace = true
+tauri = { workspace = true, features = ["test"] }
+tempfile.workspace = true
+wiremock.workspace = true

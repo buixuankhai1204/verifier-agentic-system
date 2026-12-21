@@ -15,6 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 globset = "0.4"
 keyring = "4.2"
+keyring-core = "1.1"
 mockall = "0.15"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
