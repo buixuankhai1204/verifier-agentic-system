@@ -1,18 +1,23 @@
+mod findings;
 pub mod lessons;
 mod repositories;
+mod reviews;
 mod settings;
 
 use std::any::Any;
 use std::path::Path;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
+use crate::domain::finding::Finding;
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::repository::{Repository, Settings};
+use crate::domain::review::{NewReview, Review};
 use crate::platform::port::store::{Store, StoreError, Transaction, Transactor, Tx};
 
 #[derive(Debug, Clone)]
@@ -103,6 +108,48 @@ impl Store for SqliteStore {
         page: PageRequest,
     ) -> Result<Page<Repository>, StoreError> {
         repositories::list(connection(tx)?, page).await
+    }
+
+    async fn insert_review(&self, tx: &mut Tx, review: &NewReview) -> Result<bool, StoreError> {
+        reviews::insert(connection(tx)?, review).await
+    }
+
+    async fn update_review(&self, tx: &mut Tx, review: &Review) -> Result<(), StoreError> {
+        reviews::update(connection(tx)?, review).await
+    }
+
+    async fn claim_queued_review(&self, tx: &mut Tx) -> Result<Option<Review>, StoreError> {
+        reviews::claim_queued(connection(tx)?).await
+    }
+
+    async fn review(&self, tx: &mut Tx, id: Uuid) -> Result<Option<Review>, StoreError> {
+        reviews::find(connection(tx)?, id).await
+    }
+
+    async fn reviews_created_since(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<u64, StoreError> {
+        reviews::created_since(connection(tx)?, repository_id, since).await
+    }
+
+    async fn reviews(&self, tx: &mut Tx, page: PageRequest) -> Result<Page<Review>, StoreError> {
+        reviews::list(connection(tx)?, page).await
+    }
+
+    async fn insert_findings(&self, tx: &mut Tx, findings: &[Finding]) -> Result<(), StoreError> {
+        findings::insert(connection(tx)?, findings).await
+    }
+
+    async fn findings(
+        &self,
+        tx: &mut Tx,
+        review_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Finding>, StoreError> {
+        findings::list(connection(tx)?, review_id, page).await
     }
 }
 
