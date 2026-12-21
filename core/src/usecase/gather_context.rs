@@ -57,6 +57,7 @@ struct Collected {
     related: RelatedCode,
     bytes: usize,
     ranges: Vec<(String, u64, u64)>,
+    full: bool,
 }
 
 impl Collected {
@@ -86,6 +87,7 @@ impl Collected {
             ));
         }
         if self.bytes + snippet.text.len() > limit {
+            self.full |= limit == TOTAL_BYTES;
             self.skip(format!(
                 "{} from line {} ({}): over the size limit",
                 snippet.path, snippet.first_line, snippet.reason
@@ -239,8 +241,14 @@ impl GatherContext {
             Ok(file) => {
                 let count = usize::try_from(last - first + 1).unwrap_or(usize::MAX);
                 let text: String = file.text.split_inclusive('\n').take(count).collect();
+                let cut = file.note.filter(|_| text.lines().count() < count);
+                if let Some(note) = &cut {
+                    collected.skip(format!("{path} from line {first}: {note}"));
+                }
                 if text.is_empty() {
-                    collected.skip(format!("{path} from line {first}: could not be read"));
+                    if cut.is_none() {
+                        collected.skip(format!("{path} from line {first}: could not be read"));
+                    }
                 } else {
                     let snippet = Snippet {
                         path: path.to_owned(),
@@ -291,6 +299,9 @@ impl GatherContext {
             }
         }
         for (path, reason) in &tests {
+            if collected.has(path) {
+                continue;
+            }
             self.whole_file(request, path, reason, collected).await?;
         }
         let mut taken: BTreeMap<String, usize> = BTreeMap::new();
@@ -343,6 +354,10 @@ impl GatherContext {
         reason: &str,
         collected: &mut Collected,
     ) -> Result<(), CodeReaderError> {
+        if collected.full {
+            collected.skip(format!("{path} ({reason}): over the size limit"));
+            return Ok(());
+        }
         let file = self
             .reader
             .read_file(&request.repository, &request.head, path, 1)
@@ -605,5 +620,112 @@ mod tests {
             context.related.skipped,
             ["far.rs from line 6: could not be read"]
         );
+    }
+
+    #[tokio::test]
+    async fn an_excerpt_that_runs_past_a_read_cut_says_so() {
+        let mut reader = reader();
+        reader.expect_search().returning(|_, _, text| {
+            let matches = vec![("cut.rs".to_owned(), 9), ("whole.rs".to_owned(), 9)];
+            Ok(found(matches, None, text))
+        });
+        reader.expect_read_file().returning(|_, _, path, _| {
+            if path == CHECKS_PATH {
+                return Err(CodeReaderError::NotFound(path.to_owned()));
+            }
+            Ok(FileContent {
+                text: "x\n".repeat(if path == "cut.rs" { 2 } else { 20 }),
+                note: Some("cut before line 8".to_owned()),
+            })
+        });
+        empty_listing(&mut reader);
+
+        let context = gather(reader, vec![changed("a.rs", Some("+fn total() {}"))])
+            .await
+            .unwrap();
+
+        assert_eq!(context.related.snippets.len(), 2);
+        assert_eq!(
+            context.related.skipped,
+            ["cut.rs from line 6: cut before line 8"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_test_already_gathered_as_a_use_is_not_added_again() {
+        let mut reader = reader();
+        reader
+            .expect_search()
+            .returning(|_, _, text| Ok(found(vec![("tests/a.rs".to_owned(), 1)], None, text)));
+        reader
+            .expect_read_file()
+            .times(2)
+            .returning(|_, _, path, _| {
+                if path == CHECKS_PATH {
+                    return Err(CodeReaderError::NotFound(path.to_owned()));
+                }
+                Ok(FileContent {
+                    text: "total();\n".to_owned(),
+                    note: None,
+                })
+            });
+        reader.expect_list().returning(|_, _, directory| {
+            let entries = (directory == "tests").then(|| Entry {
+                path: "tests/a.rs".to_owned(),
+                kind: EntryKind::File,
+            });
+            Ok(Listing {
+                entries: entries.into_iter().collect(),
+                note: None,
+            })
+        });
+
+        let context = gather(reader, vec![changed("a.rs", Some("+fn total() {}"))])
+            .await
+            .unwrap();
+
+        assert_eq!(context.related.snippets.len(), 1);
+        assert_eq!(context.related.snippets[0].reason, "uses `total`");
+    }
+
+    #[tokio::test]
+    async fn no_more_files_are_read_once_the_budget_is_full() {
+        let fitting = TOTAL_BYTES / SNIPPET_BYTES;
+        let mut reader = reader();
+        reader
+            .expect_search()
+            .returning(|_, _, text| Ok(found(Vec::new(), None, text)));
+        reader
+            .expect_read_file()
+            .times(fitting + 2)
+            .returning(|_, _, path, _| {
+                if path == CHECKS_PATH {
+                    return Err(CodeReaderError::NotFound(path.to_owned()));
+                }
+                Ok(FileContent {
+                    text: "x".repeat(SNIPPET_BYTES),
+                    note: None,
+                })
+            });
+        reader.expect_list().returning(move |_, _, directory| {
+            let count = if directory == "tests" { fitting + 5 } else { 0 };
+            Ok(Listing {
+                entries: (0..count)
+                    .map(|n| Entry {
+                        path: format!("tests/{n:02}_test.rs"),
+                        kind: EntryKind::File,
+                    })
+                    .collect(),
+                note: None,
+            })
+        });
+        let files = (0..fitting + 5)
+            .map(|n| changed(&format!("{n:02}.rs"), Some("")))
+            .collect();
+
+        let context = gather(reader, files).await.unwrap();
+
+        assert_eq!(context.related.snippets.len(), fitting);
+        assert_eq!(context.related.skipped.len(), 5);
     }
 }
