@@ -2,21 +2,27 @@
 
 Jarvis: a Rust + Tauri desktop app that reviews pull requests the way a senior engineer would,
 using the user's own AI and GitHub tokens. The spec is `docs/epics/1-pr-reviewer-desktop-agent/`.
-No application code exists yet.
+The app is a scaffold: it opens an empty window and the modules are declared but empty.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `core/` | Rust library, no Tauri dependency |
+| `core/` | Rust library (`pr-reviewer-core`), no Tauri dependency |
 | `src-tauri/` | Tauri shell: composition root and commands |
 | `ui/` | React and Vite |
+
+## Run
+
+`cargo tauri dev` for development. Without the Tauri CLI:
+`npm --prefix ui run build && cargo run -p pr-reviewer --features tauri/custom-protocol`.
 
 ## Checks
 
 `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`,
 `cargo test --locked --workspace`; in `ui/`: `npm run build`, `lint`, `format:check`,
-`typecheck`, `test`. Lock files are committed.
+`typecheck`, `test`, and `e2e` (Playwright with Tauri IPC mocked, screenshots to
+`E2E_EVIDENCE_DIR`). Lock files are committed.
 
 ## Architecture
 

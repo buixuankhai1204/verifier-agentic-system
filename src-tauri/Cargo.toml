@@ -1,0 +1,26 @@
+[package]
+name = "pr-reviewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pr_reviewer_lib"
+
+[dependencies]
+chrono.workspace = true
+pr-reviewer-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-single-instance.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
