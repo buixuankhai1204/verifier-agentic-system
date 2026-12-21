@@ -8,7 +8,7 @@ use pr_reviewer_core::adapter::gitmirror::GitMirror;
 use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::pagination::PageRequest;
-use pr_reviewer_core::domain::repository::Repository;
+use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{NewReview, Review, ReviewStatus, TokenUsage};
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
@@ -162,6 +162,28 @@ async fn a_failed_review_is_queued_again_once_and_the_status_names_each_reposito
                 "perPage": 5,
             },
         })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_reports_a_reached_daily_limit() {
+    let github = MockServer::start().await;
+    let data = TempDir::new().unwrap();
+    let (store, repository) = watched(&data).await;
+    seeded(&store, &repository, ReviewStatus::Draft).await;
+    let mut tx = store.begin().await.unwrap();
+    store
+        .save_settings(tx.as_mut(), &Settings::new("model", 1, 1).unwrap())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (_app, window) = shell(&data, store, &github).await;
+
+    let status = call(&window, "scan_status", json!({"page": 1})).unwrap();
+
+    assert_eq!(
+        status["repositories"]["items"][0]["dailyLimitReached"],
+        true
     );
 }
 

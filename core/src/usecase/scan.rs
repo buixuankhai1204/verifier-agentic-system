@@ -69,7 +69,8 @@ impl Scan {
                 Ok(_) => None,
                 Err(error) => Some(error.to_string()),
             };
-            let error = match queued.or(learned) {
+            let failures: Vec<String> = queued.into_iter().chain(learned).collect();
+            let error = match (!failures.is_empty()).then(|| failures.join("; ")) {
                 Some(error) => Some(self.hidden(error).await),
                 None => None,
             };
@@ -250,7 +251,9 @@ impl DrainQueue {
             tried.push(id);
             match self.run_review.run(id).await {
                 Ok(review) if review.state().status == ReviewStatus::Draft => {
-                    self.auto_post(&review).await?;
+                    if let Err(error) = self.auto_post(&review).await {
+                        tracing::error!(review = %id, %error, "the draft could not be auto-posted");
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => tracing::error!(review = %id, %error, "the review could not run"),

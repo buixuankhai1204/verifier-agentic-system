@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use pr_reviewer_core::platform::port::code_reader::{
     CodeReader, CodeReaderError, CommitId, FileContent, Listing, RemoteRepository, SearchResults,
 };
 use pr_reviewer_core::platform::port::secret_store::{SecretError, SecretKind, SecretStore};
-use pr_reviewer_core::platform::port::store::{Store, Transactor};
+use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor, Tx};
 use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
@@ -292,6 +293,21 @@ impl AiProvider for Model {
             model: "model-served".to_owned(),
             fell_back: false,
         })
+    }
+}
+
+struct FailsSecondTransaction {
+    store: Arc<SqliteStore>,
+    begun: AtomicUsize,
+}
+
+#[async_trait]
+impl Transactor for FailsSecondTransaction {
+    async fn begin(&self) -> Result<Box<Tx>, StoreError> {
+        if self.begun.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(StoreError::Failed("busy".to_owned()));
+        }
+        self.store.begin().await
     }
 }
 
@@ -731,6 +747,48 @@ async fn the_daily_limit_stops_queueing_until_a_day_has_passed() {
     app.scanner().run(tomorrow).await.unwrap();
 
     assert_eq!(app.numbers().await, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn each_watched_repository_has_its_own_daily_limit() {
+    let app = App::new().await;
+    app.watch("api", false).await;
+    app.watch("web", false).await;
+    app.limit(2).await;
+    for number in [1, 2, 3] {
+        app.github.open(pull(number, "task/a"));
+    }
+    let now = Utc::now();
+
+    app.scanner().run(now).await.unwrap();
+
+    assert_eq!(app.numbers().await, [1, 1, 2, 2]);
+    let reached: Vec<bool> = app
+        .status(now)
+        .await
+        .iter()
+        .map(|repository| repository.daily_limit_reached)
+        .collect();
+    assert_eq!(reached, [true, true]);
+}
+
+#[tokio::test]
+async fn a_draft_that_cannot_be_auto_posted_for_a_store_error_does_not_stop_the_drain() {
+    let app = App::new().await;
+    app.watch("web", true).await;
+    app.github.open(pull(1, "task/a"));
+    app.github.open(pull(2, "task/b"));
+    app.scan().await;
+    let mut queue = app.queue();
+    queue.transactor = Arc::new(FailsSecondTransaction {
+        store: app.store.clone(),
+        begun: AtomicUsize::new(0),
+    });
+
+    queue.run().await.unwrap();
+
+    assert_eq!(app.github.runs(), [1, 2]);
+    assert_eq!(app.github.posted.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
