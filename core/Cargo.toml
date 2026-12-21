@@ -12,7 +12,6 @@ chrono.workspace = true
 futures.workspace = true
 globset.workspace = true
 keyring.workspace = true
-pulldown-cmark.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true

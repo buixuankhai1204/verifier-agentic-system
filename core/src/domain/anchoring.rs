@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
 use regex::Regex;
 
 use crate::domain::finding::{DiffSide, Location, Placement, Severity};
@@ -86,7 +85,7 @@ pub fn anchor(
         let placed = place(&candidate, &changed).and_then(|finding| {
             let point = comparable(&finding.body);
             let already_raised = raised.iter().any(|(path, body)| {
-                path.is_none_or(|path| path == finding.location.path) && body.contains(&point)
+                path.is_none_or(|path| path == finding.location.path) && *body == point
             });
             if already_raised {
                 return Err("already raised in the pull request discussion");
@@ -165,7 +164,7 @@ fn place(
 
 fn comparable(text: &str) -> String {
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    format!(" {} ", words.join(" "))
+    words.join(" ")
 }
 
 #[derive(Debug, Default)]
@@ -224,7 +223,7 @@ fn hunk_start(header: &str) -> Option<(u32, u32)> {
 }
 
 pub fn clean_text(text: &str) -> String {
-    let mut text = text.to_owned();
+    let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
     loop {
         let cleaned = clean_outside_code(&text);
         if cleaned == text {
@@ -246,15 +245,94 @@ fn clean_outside_code(text: &str) -> String {
     cleaned
 }
 
-fn code_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS;
-    Parser::new_ext(text, options)
-        .into_offset_iter()
-        .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))))
-        .map(|(_, range)| range)
+fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut code = Vec::new();
+    let mut paragraph = Vec::new();
+    let mut fence: Option<(&str, usize)> = None;
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        let start = end;
+        end += line.len();
+        let line = line.trim_end_matches('\n');
+        if let Some((marker, opened)) = fence {
+            if closes(line, marker) {
+                code.push(opened..end);
+                fence = None;
+            }
+        } else if let Some(marker) = opening_fence(line) {
+            code.extend(code_spans(&paragraph));
+            paragraph.clear();
+            fence = Some((marker, start));
+        } else if is_unclear_block(line) {
+            return code;
+        } else if line.trim_matches([' ', '\t']).is_empty() {
+            code.extend(code_spans(&paragraph));
+            paragraph.clear();
+        } else {
+            paragraph.push((start, line));
+        }
+    }
+    match fence {
+        Some((_, opened)) => code.push(opened..end),
+        None => code.extend(code_spans(&paragraph)),
+    }
+    code
+}
+
+fn opening_fence(line: &str) -> Option<&str> {
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = line.trim_start_matches(mark);
+    let marker = &line[..line.len() - info.len()];
+    let plain_info = info
+        .trim_end_matches([' ', '\t'])
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_+-.#".contains(c));
+    (marker.len() >= 3 && plain_info).then_some(marker)
+}
+
+fn closes(line: &str, marker: &str) -> bool {
+    let line = line.trim_end_matches([' ', '\t']);
+    line.starts_with(marker) && line.chars().all(|c| marker.starts_with(c))
+}
+
+fn is_unclear_block(line: &str) -> bool {
+    let content = line.trim_start_matches(|c: char| c.is_ascii_digit() || " \t>-*+.)".contains(c));
+    content.starts_with("```") || content.starts_with("~~~") || line.contains("$$")
+}
+
+fn code_spans(paragraph: &[(usize, &str)]) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    for (start, line) in paragraph {
+        let parts: Vec<&str> = line.split('`').collect();
+        if parts.len().is_multiple_of(2) {
+            return Vec::new();
+        }
+        let mut at = *start;
+        for (index, part) in parts.iter().enumerate() {
+            let inside = index % 2 == 1;
+            let unclear = if inside {
+                part.is_empty() || part.contains('|')
+            } else {
+                let opens_span = index + 1 < parts.len();
+                part.contains(['$', '\\'])
+                    || part.contains("](")
+                    || opens_span && !stands_apart(part, index == 0)
+            };
+            if unclear {
+                return Vec::new();
+            }
+            if inside {
+                spans.push(at - 1..at + part.len() + 1);
+            }
+            at += part.len() + 1;
+        }
+    }
+    spans
+}
+
+fn stands_apart(before: &str, starts_line: bool) -> bool {
+    let open = before.trim_end_matches('(');
+    open.ends_with([' ', '\t']) || starts_line && open.is_empty()
 }
 
 fn neutralize(prose: &str) -> String {
@@ -424,7 +502,7 @@ mod tests {
         let discussion = [
             DiscussionEntry {
                 path: Some("src/a.rs"),
-                body: "Bot:  this PANICS on an\nempty list. Thanks",
+                body: " this PANICS on an\r\nempty  list. ",
             },
             DiscussionEntry {
                 path: Some("src/b.rs"),
@@ -438,20 +516,17 @@ mod tests {
 
         let result = anchor(
             vec![
+                candidate("this panics"),
                 candidate("This panics on an empty list."),
                 candidate("This leaks the handle."),
                 candidate("cc @sam this retries forever."),
-                candidate("his panics on an empty list."),
             ],
             &files(),
             &discussion,
         );
 
         let kept: Vec<&str> = result.findings.iter().map(|f| f.body.as_str()).collect();
-        assert_eq!(
-            kept,
-            ["This leaks the handle.", "his panics on an empty list."]
-        );
+        assert_eq!(kept, ["this panics", "This leaks the handle."]);
         assert_eq!(result.dropped.len(), 2);
     }
 
@@ -527,6 +602,7 @@ mod tests {
             ("@sam and (@org/team)", "sam and (org/team)"),
             ("@@sam", "sam"),
             ("&#64;sam &#x40;sam &commat;sam", "sam sam sam"),
+            ("&#@64;sam", "sam"),
             ("@&#115;am", "&#115;am"),
             (
                 "![a](https://e.example/i.png)",
@@ -538,24 +614,54 @@ mod tests {
                 "&lt;img src=https://e.example/i.png>",
             ),
             ("<!-- x -->@sam", "&lt;!-- x -->sam"),
-            ("\\`@sam\\`", "\\`sam\\`"),
-            ("a ` b @sam", "a ` b sam"),
-            ("<div>\n```\n@sam\n```", "&lt;div>\n```\nsam\n```"),
-            ("<a title=\"`\">@sam`", "&lt;a title=\"`\">sam`"),
-            ("<x a=\"`\"> `@sam`", "&lt;x a=\"`\"> `sam`"),
-            ("| `a | @sam` |\n|---|---|\n", "| `a | sam` |\n|---|---|\n"),
         ] {
             assert_eq!(clean_text(raw), cleaned, "{raw}");
         }
     }
 
     #[test]
+    fn what_github_may_not_read_as_code_is_cleaned() {
+        for text in [
+            "    a\r@sam",
+            "    a\r\n<img src=x>",
+            "www.a.com/`x @sam`",
+            "http://a.com/(`x @sam`",
+            "$$\n`\n$$\n@sam`",
+            "$$\n\n```\n$$\n@sam\n```",
+            "$`a` @sam `b`$",
+            "\\`@sam\\`",
+            "a ` b @sam",
+            "a `\nb ` @sam `",
+            "`` ` @sam `",
+            "[a](u \"\n `\") @sam `x",
+            "[a](u \" `\") @sam `",
+            "<a title=\"`\">@sam`",
+            "<x a=\"`\"> `@sam`",
+            "| `a | @sam` |\n|---|---|",
+            "  ```\n```\n@sam",
+            "> ```\n```\n@sam",
+            "```a`\n@sam",
+            "````\n```\n````\n@sam",
+            "```\n``` x\n```\n@sam",
+            "    @sam",
+        ] {
+            let cleaned = clean_text(text);
+            assert!(
+                !cleaned.contains("@sam") && !cleaned.contains("<img"),
+                "{text:?} became {cleaned:?}"
+            );
+        }
+    }
+
+    #[test]
     fn code_and_addresses_are_left_as_written() {
         for text in [
-            "Use `vec![0]` and `@Override` when a < b.",
-            "```java\n@Override\nList<String> a = x![0];\n```",
+            "Use `vec![0]` and (`@Override`) when a < b.",
+            "`@a` then `<b>`",
+            "Fix:\n```java\n@Override\nList<String> a = x![0]; // $$\n```\ndone",
             "~~~\n<img> @sam\n~~~",
-            "    @decorator\n",
+            "````md\n```\n@sam\n```\n````",
+            "```\n@unclosed",
             "mail me at a@example.com",
         ] {
             assert_eq!(clean_text(text), text);

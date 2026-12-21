@@ -16,7 +16,6 @@ futures = "0.3"
 globset = "0.4"
 keyring = "4.2"
 mockall = "0.15"
-pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 secrecy = "0.10"
