@@ -5,7 +5,6 @@ use uuid::Uuid;
 
 use crate::domain::anchoring::clean_text;
 use crate::domain::finding::{DiffSide, Finding, Placement, Verdict};
-use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::repository::Repository;
 use crate::domain::review::{GithubIds, IllegalTransition, Review, ReviewStatus};
 use crate::platform::port::code_host::{
@@ -14,6 +13,7 @@ use crate::platform::port::code_host::{
 };
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
 use crate::platform::port::store::{Store, StoreError, Transactor, Tx};
+use crate::usecase::reviews::all_findings;
 use crate::usecase::run_review::summary_of;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -79,18 +79,7 @@ impl PostReview {
             .repository(&mut *tx, review.state().repository_id)
             .await?
             .ok_or(PostReviewError::UnknownRepository)?;
-        let mut findings = Vec::new();
-        for page in 1.. {
-            let found = self
-                .store
-                .findings(&mut *tx, review_id, PageRequest::new(page, MAX_PER_PAGE))
-                .await?;
-            let last = found.items.len() < MAX_PER_PAGE as usize;
-            findings.extend(found.items);
-            if last {
-                break;
-            }
-        }
+        let findings = all_findings(self.store.as_ref(), &mut *tx, review_id).await?;
         self.store.update_review(&mut *tx, &review).await?;
         tx.commit().await?;
         Ok(Claim::Claimed(Draft {

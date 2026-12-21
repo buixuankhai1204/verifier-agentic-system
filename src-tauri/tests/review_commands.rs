@@ -1,0 +1,251 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use pr_reviewer_core::adapter::github::GitHub;
+use pr_reviewer_core::adapter::keychain::Keychain;
+use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::finding::{
+    DiffSide, Finding, Location, Placement, Severity, Verdict,
+};
+use pr_reviewer_core::domain::repository::Repository;
+use pr_reviewer_core::domain::review::{Coverage, DraftContent, NewReview, Review, TokenUsage};
+use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
+use pr_reviewer_core::platform::port::store::{Store, Transactor};
+use pr_reviewer_lib::{ReviewFlows, handler};
+use secrecy::SecretString;
+use serde_json::{Value, json};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{
+    INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
+};
+use tauri::webview::InvokeRequest;
+use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
+use tempfile::TempDir;
+use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+struct Shell {
+    window: WebviewWindow<MockRuntime>,
+    review: Uuid,
+    line: Uuid,
+    rejected: Uuid,
+    _data: TempDir,
+}
+
+impl Shell {
+    async fn with_draft(github: &MockServer) -> Self {
+        let data = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::open(&data.path().join("test.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let secrets = Arc::new(Keychain::with_store(
+            keyring_core::mock::Store::new().unwrap(),
+        ));
+        let token = ["host", "value", "under", "test"].join("-");
+        secrets
+            .save(SecretKind::GithubToken, &SecretString::from(token))
+            .await
+            .unwrap();
+
+        let repository = Repository::watch(Uuid::new_v4(), "acme".to_owned(), "web".to_owned());
+        let new = NewReview {
+            id: Uuid::new_v4(),
+            repository_id: repository.id,
+            number: 7,
+            title: "Add widgets".to_owned(),
+            head_sha: HEAD.to_owned(),
+            created_at: Utc::now(),
+        };
+        let finding = |verdict, body: &str| Finding {
+            id: Uuid::new_v4(),
+            review_id: new.id,
+            severity: Severity::ShouldFix,
+            verdict,
+            location: Some(Location {
+                path: "src/a.rs".to_owned(),
+                line: 3,
+                side: DiffSide::Right,
+            }),
+            placement: Placement::Line,
+            scenario: Some("an empty list".to_owned()),
+            body: body.to_owned(),
+        };
+        let findings = [
+            finding(Verdict::Confirmed, "This panics."),
+            finding(
+                Verdict::Rejected {
+                    reason: "no scenario".to_owned(),
+                },
+                "Dropped.",
+            ),
+        ];
+        let mut review = Review::queued(new.clone());
+        review.start().unwrap();
+        review
+            .complete(DraftContent {
+                summary: String::new(),
+                coverage: Coverage {
+                    files_read: vec!["src/a.rs".to_owned()],
+                    ..Coverage::default()
+                },
+                usage: TokenUsage::default(),
+                served_models: Vec::new(),
+            })
+            .unwrap();
+        let mut tx = store.begin().await.unwrap();
+        store
+            .insert_repository(&mut *tx, &repository)
+            .await
+            .unwrap();
+        store.insert_review(&mut *tx, &new).await.unwrap();
+        store.update_review(&mut *tx, &review).await.unwrap();
+        store.insert_findings(&mut *tx, &findings).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let app = mock_builder()
+            .invoke_handler(handler())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        app.manage(ReviewFlows::new(
+            Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
+            secrets,
+            store.clone(),
+            store,
+        ));
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        Self {
+            window,
+            review: new.id,
+            line: findings[0].id,
+            rejected: findings[1].id,
+            _data: data,
+        }
+    }
+
+    fn call(&self, command: &str, arguments: Value) -> Result<Value, Value> {
+        let request = InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            body: InvokeBody::Json(arguments),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        };
+        get_ipc_response(&self.window, request).map(|body| body.deserialize::<Value>().unwrap())
+    }
+}
+
+async fn github() -> MockServer {
+    let server = MockServer::start().await;
+    let answers = [
+        ("GET", "/user", json!({"id": 1, "login": "me"})),
+        (
+            "GET",
+            "/repos/acme/web/pulls/7",
+            json!({
+                "number": 7, "title": "Add widgets", "body": null, "user": null,
+                "head": {"ref": "task/1", "sha": HEAD, "repo": null},
+                "base": {"ref": "main", "sha": HEAD, "repo": null},
+                "draft": false,
+            }),
+        ),
+        ("GET", "/repos/acme/web/pulls/7/reviews", json!([])),
+        (
+            "POST",
+            "/repos/acme/web/pulls/7/reviews",
+            json!({"id": 500}),
+        ),
+    ];
+    for (verb, route, body) in answers {
+        Mock::given(method(verb))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+async fn requests_to(github: &MockServer) -> usize {
+    github.received_requests().await.unwrap().len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_read_and_changed_without_reaching_github_until_it_is_posted() {
+    let github = github().await;
+    let shell = Shell::with_draft(&github).await;
+
+    let reviews = shell
+        .call("list_reviews", json!({"page": 1, "perPage": 5}))
+        .unwrap();
+    let findings = shell
+        .call(
+            "list_findings",
+            json!({"reviewId": shell.review, "page": 2, "perPage": 1}),
+        )
+        .unwrap();
+    let edited = shell
+        .call(
+            "edit_comment",
+            json!({"findingId": shell.line, "body": "Ask @octocat."}),
+        )
+        .unwrap();
+
+    assert_eq!(reviews["total"], json!(1));
+    assert_eq!(reviews["perPage"], json!(5));
+    assert_eq!(reviews["items"][0]["status"], json!("draft"));
+    assert_eq!(reviews["items"][0]["filesRead"], json!(["src/a.rs"]));
+    assert_eq!(findings["total"], json!(2));
+    assert_eq!(findings["items"][0]["id"], json!(shell.rejected));
+    assert_eq!(
+        findings["items"][0]["rejectionReason"],
+        json!("no scenario")
+    );
+    assert_eq!(edited["body"], json!("Ask octocat."));
+    assert_eq!(edited["severity"], json!("shouldFix"));
+    assert_eq!(requests_to(&github).await, 0);
+
+    let posted = shell
+        .call("post_review", json!({"reviewId": shell.review}))
+        .unwrap();
+
+    assert_eq!(posted["status"], json!("posted"));
+    let sent = github.received_requests().await.unwrap();
+    assert_eq!(
+        sent.iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count(),
+        1
+    );
+    assert_eq!(
+        shell.call("remove_comment", json!({"findingId": shell.line})),
+        Err(json!("only a draft can be changed"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_comment_is_gone_from_the_list() {
+    let github = github().await;
+    let shell = Shell::with_draft(&github).await;
+
+    shell
+        .call("remove_comment", json!({"findingId": shell.line}))
+        .unwrap();
+    let findings = shell
+        .call(
+            "list_findings",
+            json!({"reviewId": shell.review, "page": 1}),
+        )
+        .unwrap();
+
+    assert_eq!(findings["total"], json!(1));
+    assert_eq!(requests_to(&github).await, 0);
+}

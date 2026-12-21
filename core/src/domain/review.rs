@@ -87,6 +87,10 @@ pub struct IllegalTransition {
     pub to: ReviewStatus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("only a draft can be changed")]
+pub struct NotADraft;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review(ReviewState);
 
@@ -163,6 +167,14 @@ impl Review {
     pub fn review_now(&mut self) -> Result<(), IllegalTransition> {
         self.advance(ReviewStatus::Failed, ReviewStatus::Queued)?;
         self.0.attempts = 0;
+        Ok(())
+    }
+
+    pub fn revise(&mut self, summary: String) -> Result<(), NotADraft> {
+        if self.0.status != ReviewStatus::Draft {
+            return Err(NotADraft);
+        }
+        self.0.summary = summary;
         Ok(())
     }
 

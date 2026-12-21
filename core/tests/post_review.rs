@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -14,6 +15,7 @@ use pr_reviewer_core::domain::review::{
 use pr_reviewer_core::platform::port::secret_store::{SecretError, SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_core::usecase::post_review::{PostReview, PostReviewError};
+use pr_reviewer_core::usecase::reviews::{EditComment, RemoveComment, ReviewsError};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -53,6 +55,7 @@ enum Fault {
     LosesTheResponse,
     Refuses,
     CannotListReviews,
+    AnswersSlowly,
 }
 
 #[derive(Default)]
@@ -91,7 +94,13 @@ impl Respond for FakeGitHub {
         pull.requests += 1;
         let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
         match (request.method.as_str(), request.url.path()) {
-            ("GET", "/user") => ok(json!({"id": ACCOUNT, "login": "me"})),
+            ("GET", "/user") => {
+                let delay = match pull.fault {
+                    Fault::AnswersSlowly => Duration::from_millis(500),
+                    _ => Duration::ZERO,
+                };
+                ok(json!({"id": ACCOUNT, "login": "me"})).set_delay(delay)
+            }
             ("GET", "/repos/acme/widgets/pulls/7") => ok(json!({
                 "number": 7, "title": "Add widgets", "body": null, "user": null,
                 "head": {"ref": "task/1", "sha": pull.head, "repo": null},
@@ -171,6 +180,20 @@ impl App {
 
     async fn post(&self) -> Result<Review, PostReviewError> {
         self.post.post(self.review_id).await
+    }
+
+    fn editing(&self) -> EditComment {
+        EditComment {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+        }
+    }
+
+    fn removing(&self) -> RemoveComment {
+        RemoveComment {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+        }
     }
 
     async fn stored(&self) -> Review {
@@ -449,4 +472,53 @@ async fn findings_beyond_one_page_are_all_posted() {
 
     let sent = app.github.pull().submitted[0].clone();
     assert_eq!(sent["comments"].as_array().unwrap().len(), 101);
+}
+
+#[tokio::test]
+async fn the_posted_review_carries_the_edits_and_leaves_out_the_removed_comment() {
+    let edited = finding(Placement::Line, "src/a.rs", "First wording.");
+    let removed = finding(Placement::Line, "src/b.rs", "Not worth saying.");
+    let (edited_id, removed_id) = (edited.id, removed.id);
+    let app = App::with_draft(vec![edited, removed]).await;
+
+    app.editing()
+        .run(edited_id, "Second wording, @octocat.")
+        .await
+        .unwrap();
+    app.removing().run(removed_id).await.unwrap();
+    app.post().await.unwrap();
+
+    let pull = app.github.pull();
+    let comments = pull.submitted[0]["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(
+        comments[0]["body"],
+        json!("**should fix**\n\nSecond wording, octocat.")
+    );
+}
+
+#[tokio::test]
+async fn a_comment_cannot_change_while_the_review_is_being_posted() {
+    let comment = finding(Placement::Line, "src/a.rs", "This panics.");
+    let id = comment.id;
+    let app = App::with_draft(vec![comment]).await;
+    app.github.pull().fault = Fault::AnswersSlowly;
+
+    let (posted, (edit, removal, during)) = tokio::join!(app.post(), async {
+        while app.github.pull().requests == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let edit = app.editing().run(id, "Too late.").await;
+        let removal = app.removing().run(id).await;
+        (edit, removal, app.stored().await.state().status)
+    });
+
+    assert_eq!(during, ReviewStatus::Posting);
+    assert!(matches!(edit, Err(ReviewsError::NotADraft(_))));
+    assert!(matches!(removal, Err(ReviewsError::NotADraft(_))));
+    posted_as(&posted.unwrap(), 500);
+    assert_eq!(
+        app.github.pull().submitted[0]["comments"][0]["body"],
+        json!("**should fix**\n\nThis panics.")
+    );
 }
