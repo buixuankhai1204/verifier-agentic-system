@@ -24,10 +24,12 @@ export function LessonRow({
   lesson,
   started,
   changed,
+  running,
 }: {
   lesson: Lesson;
   started: () => void;
   changed: (message: string, left: boolean) => void;
+  running: (change: 1 | -1) => void;
 }) {
   const [mode, setMode] = useState<Mode>('view');
   const [returnTo, setReturnTo] = useState<Mode>('view');
@@ -51,15 +53,16 @@ export function LessonRow({
     setBusy(true);
     setOutcome(null);
     started();
+    running(1);
     try {
       await action();
-      setBusy(false);
       succeeded();
     } catch (reason) {
-      setBusy(false);
       setOutcome(failed(reason));
       text.current?.focus();
     }
+    setBusy(false);
+    running(-1);
   }
 
   return (

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { answer, never, refuse, repository } from '../settings/testing';
 import { LessonsScreen } from './LessonsScreen';
@@ -233,6 +233,33 @@ test('a lesson being accepted cannot be changed again', async () => {
     expect(screen.getByRole('button', { name })).toBeDisabled();
   }
   expect(calls.filter((call) => call.command !== 'list_repositories')).toHaveLength(2);
+});
+
+test.each([
+  ['succeeds', () => lesson('a lesson', 'accepted')],
+  ['fails', () => Promise.reject('the database is locked')],
+])('the list cannot be left until an action %s', async (_, settle) => {
+  let release = () => {};
+  await show({
+    list_repositories: () => page([repository('web')], 21),
+    list_lessons: () => page([lesson('a lesson')], 21),
+    accept_lesson: () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }).then(settle),
+  });
+  await screen.findByRole('listitem', { name: 'a lesson' });
+  const leaving = () => [
+    screen.getByLabelText('Lessons of'),
+    ...['Proposed', 'Accepted', 'Retired'].map((name) => screen.getByRole('button', { name })),
+    ...screen.getAllByRole('button', { name: 'Next page' }),
+  ];
+
+  click('Accept');
+  leaving().forEach((control) => expect(control).toBeDisabled());
+  await act(async () => release());
+
+  leaving().forEach((control) => expect(control).toBeEnabled());
 });
 
 test('lesson and evidence text is rendered as text', async () => {

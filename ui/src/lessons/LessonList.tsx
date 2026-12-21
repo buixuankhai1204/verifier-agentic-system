@@ -9,9 +9,13 @@ import { Pages } from './Pages';
 export function LessonList({
   repository,
   status,
+  busy,
+  running,
 }: {
   repository: Repository;
   status: LessonStatus;
+  busy: boolean;
+  running: (change: 1 | -1) => void;
 }) {
   const [page, setPage] = useState(1);
   const load = useCallback(async () => {
@@ -60,10 +64,17 @@ export function LessonList({
                 lesson={lesson}
                 started={() => setOutcome(null)}
                 changed={changed}
+                running={running}
               />
             ))}
           </ul>
-          <Pages label="Lesson pages" found={loaded.value} page={page} show={show} />
+          <Pages
+            label="Lesson pages"
+            found={loaded.value}
+            page={page}
+            show={show}
+            disabled={busy}
+          />
         </>
       ) : null}
     </>

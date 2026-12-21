@@ -60,6 +60,8 @@ function Chosen({
 }) {
   const [picked, setPicked] = useState('');
   const [status, setStatus] = useState<LessonStatus>('proposed');
+  const [running, setRunning] = useState(0);
+  const busy = running > 0;
   const select = useRef<HTMLSelectElement>(null);
   const repository = found.items.find((item) => item.id === picked) ?? found.items[0];
 
@@ -69,6 +71,7 @@ function Chosen({
         Lessons of
         <select
           ref={select}
+          disabled={busy}
           value={repository?.id ?? ''}
           onChange={(event) => setPicked(event.target.value)}
         >
@@ -83,6 +86,7 @@ function Chosen({
         label="Repositories to choose from"
         found={found}
         page={page}
+        disabled={busy}
         show={(next) => {
           show(next);
           select.current?.focus();
@@ -95,6 +99,7 @@ function Chosen({
             type="button"
             className={value === status ? undefined : 'secondary'}
             aria-pressed={value === status}
+            disabled={busy}
             onClick={() => setStatus(value)}
           >
             {name}
@@ -102,7 +107,13 @@ function Chosen({
         ))}
       </div>
       {repository ? (
-        <LessonList key={`${repository.id}:${status}`} repository={repository} status={status} />
+        <LessonList
+          key={`${repository.id}:${status}`}
+          repository={repository}
+          status={status}
+          busy={busy}
+          running={(change) => setRunning((count) => count + change)}
+        />
       ) : null}
     </>
   );

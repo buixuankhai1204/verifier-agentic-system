@@ -5,16 +5,18 @@ export function Pages({
   found,
   page,
   show,
+  disabled = false,
 }: {
   label: string;
   found: Page<unknown>;
   page: number;
   show: (next: number) => void;
+  disabled?: boolean;
 }) {
   if (found.total <= found.perPage) {
     return null;
   }
-  const moving = found.page !== page;
+  const moving = disabled || found.page !== page;
   return (
     <nav className="actions" aria-label={label}>
       <button
