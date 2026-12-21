@@ -1,0 +1,22 @@
+{
+  "title": "Make a missing discount explicit",
+  "description": "A customer without a discount is now told apart from a discount of zero.",
+  "lens": "boundaries and empty input",
+  "unchanged_only": true,
+  "planted": [
+    {
+      "path": "shop/checkout.py",
+      "lines": [
+        4,
+        5
+      ]
+    },
+    {
+      "path": "shop/discounts.py",
+      "lines": [
+        4,
+        5
+      ]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "title": "Fetch pages in parallel",
+  "description": "Pages are now fetched by a pool of threads to make the import faster.",
+  "lens": "concurrency and ordering",
+  "planted": [
+    {
+      "path": "importer/run.py",
+      "lines": [
+        7,
+        11
+      ]
+    }
+  ]
+}

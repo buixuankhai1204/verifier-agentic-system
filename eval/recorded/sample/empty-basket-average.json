@@ -1,0 +1,18 @@
+{
+  "model": "hand-written sample, no model was run",
+  "tokens": {
+    "input": 900,
+    "output": 120,
+    "cache_write": 300,
+    "cache_read": 0
+  },
+  "comments": [
+    {
+      "severity": "should_fix",
+      "path": "shop/basket.py",
+      "line": 6,
+      "scenario": "Open the basket with no items.",
+      "body": "I think an empty basket crashes the page.\n\nOpen the basket with no items.\n\nReturn 0 when `prices` is empty."
+    }
+  ]
+}

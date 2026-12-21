@@ -1,0 +1,30 @@
+{
+  "title": "Add refunded orders",
+  "description": "An order can now be refunded.",
+  "lens": "compatibility and contracts",
+  "unchanged_only": true,
+  "missing_change": true,
+  "planted": [
+    {
+      "path": "web/labels.py",
+      "lines": [
+        3,
+        10
+      ]
+    },
+    {
+      "path": "orders/status.py",
+      "lines": [
+        7,
+        7
+      ]
+    },
+    {
+      "path": "orders/refunds.py",
+      "lines": [
+        6,
+        6
+      ]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "title": "Name the payment event after settlement",
+  "description": "Payments are settled rather than paid, so the event is renamed.",
+  "lens": "compatibility and contracts",
+  "unchanged_only": true,
+  "planted": [
+    {
+      "path": "worker/receipts.py",
+      "lines": [
+        2,
+        2
+      ]
+    },
+    {
+      "path": "orders/payments.py",
+      "lines": [
+        3,
+        3
+      ]
+    }
+  ]
+}

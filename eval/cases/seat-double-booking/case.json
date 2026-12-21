@@ -1,0 +1,14 @@
+{
+  "title": "Let a user reserve a seat",
+  "description": "Adds reservations. Several requests are served at the same time by threads.",
+  "lens": "concurrency and ordering",
+  "planted": [
+    {
+      "path": "booking/seats.py",
+      "lines": [
+        8,
+        12
+      ]
+    }
+  ]
+}
