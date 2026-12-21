@@ -74,7 +74,7 @@ test('an added repository is listed with the note about the AI provider', async 
 
 test('preferences are edited and saved', async ({ page }) => {
   await open(page, {
-    save_preferences: { model: 'claude-opus-5-5', tokenBudget: 800000, dailyReviewLimit: 5 },
+    save_preferences: { model: 'claude-sonnet-5-5', tokenBudget: 800000, dailyReviewLimit: 5 },
   });
 
   await page.getByLabel('Token budget per review').fill('800000');

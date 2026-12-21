@@ -27,7 +27,7 @@ fn key() -> SecretString {
 
 fn prompt() -> Prompt {
     Prompt {
-        model: "claude-opus-5-5".to_owned(),
+        model: "claude-sonnet-5-5".to_owned(),
         system: "review rules".to_owned(),
         tools: vec![ToolSpec {
             name: "read_file".to_owned(),
@@ -51,7 +51,7 @@ fn message(content: Value, stop_reason: &str) -> Value {
         "id": "msg_1",
         "type": "message",
         "role": "assistant",
-        "model": "claude-opus-5-5",
+        "model": "claude-sonnet-5-5",
         "content": content,
         "stop_reason": stop_reason,
         "stop_sequence": null,
@@ -112,7 +112,7 @@ async fn the_request_caches_the_system_prefix_and_offers_the_tools() {
         Some("server-side-fallback-2026-07-01")
     );
     let body = request.json();
-    assert_eq!(body["model"], "claude-opus-5-5");
+    assert_eq!(body["model"], "claude-sonnet-5-5");
     assert_eq!(body["stream"], true);
     assert_eq!(body["system"][0]["text"], "review rules");
     assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
@@ -208,7 +208,7 @@ async fn a_fallback_reply_names_the_serving_model_and_counts_every_attempt() {
             { "type": "tool_use", "id": "a", "name": "read_file", "input": {} },
             {
                 "type": "fallback",
-                "from": { "model": "claude-opus-5-5" },
+                "from": { "model": "claude-sonnet-5-5" },
                 "to": { "model": "claude-opus-4-8" },
                 "trigger": { "type": "refusal", "category": "cyber" },
             },
@@ -427,7 +427,7 @@ impl Tools for NoTools {
 async fn spent_by_one_pass(mock: &MockHttpClient) -> u64 {
     let mut budget = TokenBudget::new(1_000);
     let pass = Pass {
-        model: "claude-opus-5-5".to_owned(),
+        model: "claude-sonnet-5-5".to_owned(),
         system: "review rules".to_owned(),
         instructions: "hunt".to_owned(),
         output_schema: None,
