@@ -18,7 +18,10 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 | T17 | Hunt, disprove, write | pr-reviewer | job | T16, T6, T13 | 5 | M | security-reviewer | #29 |
 | T7 | Run a claimed review and record it | pr-reviewer | job | T17, T15, T4, T5 | 6 | M | security-reviewer, concurrency-reviewer | #10 |
 | T13 | Gather related code and the user's checks | pr-reviewer | job | T4, T5 | 3 | M | security-reviewer | #11 |
-| T8 | Show drafts and post them once | pr-reviewer | web | T3, T7 | 7 | L | security-reviewer, concurrency-reviewer | #12 |
+| T18 | Post a draft once | pr-reviewer | job | T7 | 7 | M | security-reviewer, concurrency-reviewer | #38 |
+| T19 | Read, edit and remove drafts through commands | pr-reviewer | endpoint | T18, T3 | 8 | M | security-reviewer, concurrency-reviewer | #39 |
+| T20 | Show reviews in the window | pr-reviewer | web | T19 | 9 | M | security-reviewer | #40 |
+| T8 | Edit, remove and post in the window | pr-reviewer | web | T20 | 10 | M | security-reviewer, concurrency-reviewer | #12 |
 | T10 | Propose and use lessons | pr-reviewer | job | T7 | 7 | M | security-reviewer, migration-reviewer | #13 |
 | T9 | Scan on a timer and recover | pr-reviewer | job | T8, T10 | 8 | M | concurrency-reviewer | #14 |
 | T12 | Add the eval set | pr-reviewer | docs | T10 | 8 | M | security-reviewer | #15 |
@@ -33,7 +36,8 @@ flowchart LR
     T14 & T4 & T6 --> T3
     T4 & T5 --> T13
     T15 & T4 & T5 & T6 & T13 --> T7
-    T3 & T7 --> T8
+    T7 --> T18
+    T18 & T3 --> T19 --> T20 --> T8
     T7 --> T10
     T8 & T10 --> T9
     T10 --> T12
@@ -260,24 +264,69 @@ flowchart LR
 - **Environment:** none
 - **Out of scope:** parsing each language, editing checks in the app
 
-## T8 — Show drafts and post them once
+## T18 — Post a draft once
 
-- **Goal:** the reviews screen and the post use case.
-- **Requirements:** R6, R7, R8, R9, R10, R19
+- **Goal:** the post use case.
+- **Requirements:** R7, R9, R10
 - **Diagram steps:** D4.1–D4.8
 - **Skill:** none
-- **Files:** `core/src/usecase/post_review.rs`, `core/src/usecase/reviews.rs`, `src-tauri/src/commands/reviews.rs`, `src-tauri/src/lib.rs`, `ui/src/App.tsx`, `ui/src/reviews/`, `ui/e2e/`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
+- **Files:** `core/src/domain/{anchoring,finding}.rs`, `core/src/usecase/{post_review,run_review,mod}.rs`, `core/tests/`
 - **Done when:**
-  - [ ] comments can be edited or removed before posting, and nothing posts without the command when auto-post is off
   - [ ] two quick clicks, or a retry after a lost response, leave one review on GitHub
   - [ ] a moved head marks the draft stale
   - [ ] every posted body ends with the AI line
   - [ ] the GitHub review id is stored after a normal or recovered post, and every comment in that review counts as the app's own
   - [ ] a stranger's copy of the marker does not suppress posting
   - [ ] a rejected candidate is never in the posted body or line comments
+  - [ ] a closing fence indented 1–3 spaces is recognised and a finding path is in a code span
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
+- **Evidence:** none (shown by tests)
+- **Environment:** none
+- **Out of scope:** commands and screens
+
+## T19 — Read, edit and remove drafts through commands
+
+- **Goal:** list, edit, remove and post over IPC.
+- **Requirements:** R8, R19
+- **Diagram steps:** D4.1
+- **Skill:** none
+- **Files:** `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`, `core/src/usecase/{reviews,mod}.rs`, `src-tauri/src/`, `src-tauri/tests/`
+- **Done when:**
+  - [ ] reviews and findings are listed with pagination
+  - [ ] a comment can be edited or removed, is cleaned, and is refused once the review is not a draft
+  - [ ] posting is a command and nothing posts without it when auto-post is off
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml --workspace`
+- **Evidence:** none (shown by tests)
+- **Environment:** none
+- **Out of scope:** screens
+
+## T20 — Show reviews in the window
+
+- **Goal:** the read-only reviews screen.
+- **Requirements:** R19
+- **Diagram steps:** D4.1
+- **Skill:** none
+- **Files:** `ui/src/reviews/`, `ui/src/App.tsx`, `ui/src/settings/testing.ts`, `ui/e2e/`
+- **Done when:**
   - [ ] each review shows severity on comments, files read and skipped, checks applied and rejected candidates with reasons
+  - [ ] failed and stale reviews say why
+- **Verify:** `npm --prefix ui ci`, `npm --prefix ui run build`, `npm --prefix ui run lint`, `npm --prefix ui run format:check`, `npm --prefix ui run typecheck`, `npm --prefix ui run test`, `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml --workspace`, `npx --prefix ui playwright install chromium`, `E2E_EVIDENCE_DIR="${E2E_EVIDENCE_DIR:-$PWD/docs/epics/1-pr-reviewer-desktop-agent/evidence/T20}" npm --prefix ui run e2e`
+- **Evidence:** `reviews-empty`, `review-failed`, `review-stale`, `review-coverage`
+- **Environment:** none
+- **Out of scope:** editing and posting (T8)
+
+## T8 — Edit, remove and post in the window
+
+- **Goal:** edit, remove and post drafts from the reviews screen.
+- **Requirements:** R6, R8, R10
+- **Diagram steps:** D4.1
+- **Skill:** none
+- **Files:** `ui/src/reviews/`, `ui/e2e/`
+- **Done when:**
+  - [ ] comments can be edited or removed before posting
+  - [ ] posting from the window shows posted, stale or failed
 - **Verify:** `npm --prefix ui ci`, `npm --prefix ui run build`, `npm --prefix ui run lint`, `npm --prefix ui run format:check`, `npm --prefix ui run typecheck`, `npm --prefix ui run test`, `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml --workspace`, `npx --prefix ui playwright install chromium`, `E2E_EVIDENCE_DIR="${E2E_EVIDENCE_DIR:-$PWD/docs/epics/1-pr-reviewer-desktop-agent/evidence/T8}" npm --prefix ui run e2e`
-- **Evidence:** `reviews-empty`, `review-draft`, `review-posted`, `review-stale`, `review-post-failed`, `review-failed`, `review-coverage`
+- **Evidence:** `review-draft`, `review-posted`, `review-post-failed`
 - **Environment:** none
 - **Out of scope:** the timer (T9)
 
@@ -370,3 +419,5 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 - 2026-12-22: T7 merges with one diagram finding open, by the user's decision: the head-moved failure is built and required by T7 but not drawn in D3.7. No requirement or diagram changed.
 - 2026-12-22: T2-fix added at the user's request: the default review model becomes `claude-sonnet-5-5`, replacing the Opus default in assumption A1. No requirement or diagram changed.
 - 2026-12-22: T10 merged with one diagram finding open, by the user's decision: the learned_feedback table, the mark move at D5.3 and the GitHub head read and fetch at D5.1 are built but not drawn. No requirement or diagram changed.
+- 2026-12-22: T8 split into T18, T19, T20 and T8 (assumption A9) because it did not fit one PR. No requirement or diagram changed. T18 takes the fence fix and the path code span from the entries above.
+- 2026-12-22: by the user's decision, T18 looks for an already posted review (D4.5) before the moved-head check (D4.4), so a recovered post is recorded even after a new commit. T18 merges with that diagram order finding open. No requirement or diagram changed.
