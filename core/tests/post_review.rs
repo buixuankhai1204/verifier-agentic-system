@@ -223,7 +223,7 @@ async fn draft(store: &SqliteStore, findings: Vec<Finding>) -> Uuid {
         .unwrap();
     store.insert_review(tx.as_mut(), &review).await.unwrap();
     let mut claimed = store
-        .claim_queued_review(tx.as_mut())
+        .claim_queued_review(tx.as_mut(), &[])
         .await
         .unwrap()
         .unwrap();

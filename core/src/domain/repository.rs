@@ -57,6 +57,10 @@ impl Repository {
         Ok(())
     }
 
+    pub fn reviews_branch(&self, branch: &str) -> bool {
+        Glob::new(&self.branch_pattern).is_ok_and(|glob| glob.compile_matcher().is_match(branch))
+    }
+
     pub fn set_branch_pattern(&mut self, pattern: &str) -> Result<(), InvalidInput> {
         let pattern = pattern.trim();
         if pattern.is_empty() || pattern.len() > PATTERN_LENGTH || Glob::new(pattern).is_err() {

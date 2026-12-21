@@ -1,7 +1,7 @@
 mod knowledge;
 mod response;
 pub mod reviews;
-mod scanner;
+pub mod scanner;
 pub mod settings;
 
 use tauri::Runtime;
@@ -22,5 +22,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         reviews::edit_comment,
         reviews::remove_comment,
         reviews::post_review,
+        scanner::review_now,
+        scanner::scan_status,
     ]
 }

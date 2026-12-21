@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::domain::finding::Finding;
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::repository::{Repository, Settings};
-use crate::domain::review::{NewReview, Review};
+use crate::domain::review::{NewReview, Review, ReviewStatus};
 use crate::platform::port::store::{Store, StoreError, Transaction, Transactor, Tx};
 
 #[derive(Debug, Clone)]
@@ -118,8 +118,21 @@ impl Store for SqliteStore {
         reviews::update(connection(tx)?, review).await
     }
 
-    async fn claim_queued_review(&self, tx: &mut Tx) -> Result<Option<Review>, StoreError> {
-        reviews::claim_queued(connection(tx)?).await
+    async fn claim_queued_review(
+        &self,
+        tx: &mut Tx,
+        skipping: &[Uuid],
+    ) -> Result<Option<Review>, StoreError> {
+        reviews::claim_queued(connection(tx)?, skipping).await
+    }
+
+    async fn reviews_with_status(
+        &self,
+        tx: &mut Tx,
+        status: ReviewStatus,
+        page: PageRequest,
+    ) -> Result<Page<Review>, StoreError> {
+        reviews::list_with_status(connection(tx)?, status, page).await
     }
 
     async fn review(&self, tx: &mut Tx, id: Uuid) -> Result<Option<Review>, StoreError> {
