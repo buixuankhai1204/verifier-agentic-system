@@ -364,3 +364,4 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 - 2026-12-21: T6 no longer cites D2.11, D3.2 or D3.3: they are GitHub and git calls outside its files, and T7 already cites all three. No requirement or diagram changed.
 - 2026-12-21: T8, T9 and T10 also list the store port and SQLite adapter, because the store has no finding edit or removal and no lookup of reviews by status. No requirement or diagram changed.
 - 2026-12-21: T7 split into T16, T17 and T7 (assumption A9) because it did not fit one PR. No requirement or diagram changed. T7 also records a moved head and a shortened file list, and retries the GitHub and git calls of D3.5.
+- 2026-12-21: T3 merged with two diagram findings on D1 open, by the user's decision: delete token, save preferences, update repository and two failure branches are built but not drawn. No requirement or diagram changed.
