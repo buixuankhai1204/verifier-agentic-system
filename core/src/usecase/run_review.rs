@@ -5,7 +5,7 @@ use std::time::Duration;
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
-use crate::domain::anchoring::{DroppedCandidate, PlacedFinding};
+use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text};
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::finding::{Finding, Placement, Severity, Verdict};
 use crate::domain::repository::{Repository, Settings};
@@ -13,11 +13,12 @@ use crate::domain::review::{
     Coverage, DraftContent, IllegalTransition, Review, ReviewStatus, TokenUsage,
 };
 use crate::platform::port::ai_provider::AiProvider;
-use crate::platform::port::code_host::{ChangedFile, CodeHost, CodeHostError, RepoName};
-use crate::platform::port::code_reader::{CodeReader, CodeReaderError, CommitId, RemoteRepository};
+use crate::platform::port::code_host::{ChangedFile, CodeHost, RepoName};
+use crate::platform::port::code_reader::{CodeReader, CommitId, RemoteRepository};
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
 use crate::platform::port::store::{Store, StoreError, Transactor};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, RunReport};
+use crate::usecase::backoff::{Retryable, with_backoff};
 use crate::usecase::gather_context::{ContextRequest, GatherContext, ReviewContext};
 use crate::usecase::review_passes::{
     PassOutcome, PassRequest, Remark, ReviewPassError, ReviewPasses,
@@ -25,9 +26,6 @@ use crate::usecase::review_passes::{
 
 const MAX_TURNS: u32 = 30;
 const TIME_LIMIT: Duration = Duration::from_secs(60 * 60);
-const CALL_TRIES: u32 = 4;
-const FIRST_BACKOFF: Duration = Duration::from_secs(1);
-const LONGEST_BACKOFF: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunReviewError {
@@ -63,36 +61,6 @@ impl Failure {
     }
 }
 
-trait Retryable: std::fmt::Display {
-    fn is_transient(&self) -> bool;
-
-    fn retry_after(&self) -> Option<Duration> {
-        None
-    }
-}
-
-impl Retryable for CodeHostError {
-    fn is_transient(&self) -> bool {
-        matches!(
-            self,
-            Self::RateLimited { .. } | Self::Unavailable(_) | Self::Network(_)
-        )
-    }
-
-    fn retry_after(&self) -> Option<Duration> {
-        match self {
-            Self::RateLimited { retry_after, .. } => *retry_after,
-            _ => None,
-        }
-    }
-}
-
-impl Retryable for CodeReaderError {
-    fn is_transient(&self) -> bool {
-        matches!(self, Self::Unreachable(_))
-    }
-}
-
 impl<E: Retryable> From<E> for Failure {
     fn from(error: E) -> Self {
         if error.is_transient() {
@@ -105,27 +73,12 @@ impl<E: Retryable> From<E> for Failure {
 
 fn pass_failure(error: ReviewPassError) -> Failure {
     match &error {
+        ReviewPassError::Mirror(_) => Failure::Transient(error.to_string()),
         ReviewPassError::Agent(AgentLoopError::Provider(provider)) if provider.is_transient() => {
             Failure::Transient(error.to_string())
         }
         _ => Failure::Permanent(error.to_string()),
     }
-}
-
-async fn with_backoff<T, E: Retryable>(call: impl AsyncFn() -> Result<T, E>) -> Result<T, E> {
-    let mut backoff = FIRST_BACKOFF;
-    for _ in 1..CALL_TRIES {
-        match call().await {
-            Err(error) if error.is_transient() => {
-                let wait = error.retry_after().unwrap_or_default().max(backoff);
-                tracing::warn!(%error, "the call failed, trying again");
-                tokio::time::sleep(wait.min(LONGEST_BACKOFF)).await;
-                backoff *= 2;
-            }
-            done => return done,
-        }
-    }
-    call().await
 }
 
 struct Job {
@@ -153,7 +106,9 @@ pub struct RunReview {
 impl RunReview {
     pub async fn run(&self, review_id: Uuid) -> Result<Review, RunReviewError> {
         let job = self.load(review_id).await?;
-        let mut budget = TokenBudget::new(job.settings.token_budget);
+        let earlier = job.review.state().usage;
+        let spent = earlier.input_tokens.saturating_add(earlier.output_tokens);
+        let mut budget = TokenBudget::new(job.settings.token_budget.saturating_sub(spent));
         let mut report = RunReport::default();
         let examined = self.attempt(&job, &mut budget, &mut report).await;
         let review = self
@@ -206,8 +161,14 @@ impl RunReview {
     ) -> Result<Examined, Failure> {
         let ai_key = self.saved(SecretKind::AiKey, "AI key").await?;
         let token = self.saved(SecretKind::GithubToken, "GitHub token").await?;
-        self.examine(job, &ai_key, &token, budget, report)
+        let examining = self.examine(job, &ai_key, &token, budget, report);
+        tokio::time::timeout(TIME_LIMIT, examining)
             .await
+            .unwrap_or_else(|_| {
+                Err(Failure::Permanent(
+                    "the review passed the one hour limit".to_owned(),
+                ))
+            })
             .map_err(|failure| failure.hiding(&[&ai_key, &token]))
     }
 
@@ -234,13 +195,11 @@ impl RunReview {
         let number = job.review.state().number;
         let queued_head = &job.review.state().head_sha;
         let host = &self.host;
-        let files = with_backoff(async || host.changed_files(token, &repo, number).await).await?;
-        let inline =
-            with_backoff(async || host.review_comments(token, &repo, number).await).await?;
-        let comments =
-            with_backoff(async || host.issue_comments(token, &repo, number).await).await?;
-        let reviews = with_backoff(async || host.reviews(token, &repo, number).await).await?;
-        let pull = with_backoff(async || host.pull_request(token, &repo, number).await).await?;
+        let files = with_backoff(|| host.changed_files(token, &repo, number)).await?;
+        let inline = with_backoff(|| host.review_comments(token, &repo, number)).await?;
+        let comments = with_backoff(|| host.issue_comments(token, &repo, number)).await?;
+        let reviews = with_backoff(|| host.reviews(token, &repo, number)).await?;
+        let pull = with_backoff(|| host.pull_request(token, &repo, number)).await?;
         if !pull.head_sha.eq_ignore_ascii_case(queued_head) {
             return Err(Failure::Permanent(format!(
                 "the head moved from {queued_head} to {} after the review was queued",
@@ -273,7 +232,7 @@ impl RunReview {
             files: files.clone(),
         };
         let gather = GatherContext::new(Arc::clone(&self.reader));
-        let context = with_backoff(async || gather.run(&request, token).await).await?;
+        let context = with_backoff(|| gather.run(&request, token)).await?;
 
         let request = PassRequest {
             model: job.settings.model.clone(),
@@ -289,11 +248,10 @@ impl RunReview {
             AgentLoop::new(Arc::clone(&self.provider), MAX_TURNS),
             Arc::clone(&self.reader),
         );
-        let outcome =
-            tokio::time::timeout(TIME_LIMIT, passes.run(ai_key, &request, budget, report))
-                .await
-                .map_err(|_| Failure::Permanent("the review passed the one hour limit".to_owned()))?
-                .map_err(pass_failure)?;
+        let outcome = passes
+            .run(ai_key, &request, budget, report)
+            .await
+            .map_err(pass_failure)?;
         Ok(Examined {
             files: request.files,
             listed: pull.changed_files,
@@ -458,7 +416,7 @@ pub fn summary_of(findings: &[Finding]) -> String {
             format!("**{severity}**{place}\n\n{}", finding.body)
         })
         .collect();
-    entries.join("\n\n")
+    clean_text(&entries.join("\n\n"))
 }
 
 #[cfg(test)]
@@ -475,18 +433,66 @@ mod tests {
     use crate::domain::review::NewReview;
     use crate::platform::port::ai_provider::{
         AiError, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
+        ToolCall,
     };
     use crate::platform::port::code_host::{
-        IssueComment, MockCodeHost, PullRequest, PullReview, ReviewComment,
+        CodeHostError, IssueComment, MockCodeHost, PullRequest, PullReview, ReviewComment,
     };
-    use crate::platform::port::code_reader::{FileContent, Listing, MockCodeReader, SearchResults};
+    use crate::platform::port::code_reader::{
+        CodeReaderError, FileContent, Listing, MockCodeReader, SearchResults,
+    };
     use crate::platform::port::secret_store::{MockSecretStore, SecretError};
     use crate::platform::port::store::{MockStore, Transaction, Tx};
+    use crate::usecase::backoff::{CALL_TRIES, FIRST_BACKOFF, LONGEST_BACKOFF};
     use crate::usecase::prompts::review as prompts;
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const BASE: &str = "2222222222222222222222222222222222222222";
     const AI_KEY: &str = "ai-key-value";
+    const LOST_PATH: &str = "src/lost.rs";
+
+    struct HangingMirror;
+
+    #[async_trait]
+    impl CodeReader for HangingMirror {
+        async fn fetch(
+            &self,
+            _repository: &RemoteRepository,
+            _commits: &[CommitId],
+            _token: &SecretString,
+        ) -> Result<(), CodeReaderError> {
+            tokio::time::sleep(TIME_LIMIT * 2).await;
+            Ok(())
+        }
+
+        async fn read_file(
+            &self,
+            _repository: &RemoteRepository,
+            _commit: &CommitId,
+            _path: &str,
+            _first_line: usize,
+        ) -> Result<FileContent, CodeReaderError> {
+            unreachable!("nothing is read before the fetch ends")
+        }
+
+        async fn search(
+            &self,
+            _repository: &RemoteRepository,
+            _commit: &CommitId,
+            _text: &str,
+        ) -> Result<SearchResults, CodeReaderError> {
+            unreachable!("nothing is searched before the fetch ends")
+        }
+
+        async fn list(
+            &self,
+            _repository: &RemoteRepository,
+            _commit: &CommitId,
+            _directory: &str,
+        ) -> Result<Listing, CodeReaderError> {
+            unreachable!("nothing is listed before the fetch ends")
+        }
+    }
 
     #[derive(Clone, Default)]
     struct Open(Arc<AtomicUsize>);
@@ -532,6 +538,7 @@ mod tests {
         Babbles,
         Hangs,
         FallsBack,
+        Reads,
     }
 
     struct FakeProvider {
@@ -612,8 +619,18 @@ mod tests {
             }
             .to_string();
             let mut stop = StopReason::EndTurn;
+            let mut tool_calls = Vec::new();
             match self.model {
                 Model::Answers | Model::FallsBack => {}
+                Model::Reads if history.len() == 1 => {
+                    stop = StopReason::ToolUse;
+                    tool_calls.push(ToolCall {
+                        id: "1".to_owned(),
+                        name: "read_file".to_owned(),
+                        input: json!({ "path": LOST_PATH }),
+                    });
+                }
+                Model::Reads => {}
                 Model::Fails(error) => {
                     return Err(ReplyFailure {
                         error: error(),
@@ -627,7 +644,7 @@ mod tests {
             Ok(Reply {
                 turn: AssistantTurn(Value::Null),
                 text,
-                tool_calls: Vec::new(),
+                tool_calls,
                 stop,
                 usage,
                 model: "model-served".to_owned(),
@@ -653,6 +670,8 @@ mod tests {
         status: ReviewStatus,
         changes_meanwhile: bool,
         head: &'static str,
+        earlier_tokens: u64,
+        mirror_hangs: bool,
         key: Result<Option<&'static str>, ()>,
         host_fault: Fault<CodeHostError>,
         fetch_fault: Fault<CodeReaderError>,
@@ -667,6 +686,8 @@ mod tests {
                 status: ReviewStatus::Running,
                 changes_meanwhile: false,
                 head: HEAD,
+                earlier_tokens: 0,
+                mirror_hangs: false,
                 key: Ok(Some(AI_KEY)),
                 host_fault: None,
                 fetch_fault: None,
@@ -703,7 +724,13 @@ mod tests {
         for _ in 0..world.earlier_attempts {
             review.start().unwrap();
             review
-                .retry_later("earlier".to_owned(), TokenUsage::default())
+                .retry_later(
+                    "earlier".to_owned(),
+                    TokenUsage {
+                        input_tokens: world.earlier_tokens,
+                        output_tokens: 0,
+                    },
+                )
                 .unwrap();
         }
         if world.status == ReviewStatus::Running {
@@ -805,7 +832,10 @@ mod tests {
             during.none();
             fault(&counted, planned)
         });
-        reader.expect_read_file().returning(|_, _, _, _| {
+        reader.expect_read_file().returning(|_, _, path, _| {
+            if path == LOST_PATH {
+                return Err(CodeReaderError::Unreachable("no route".to_owned()));
+            }
             Ok(FileContent {
                 text: "## src/*.rs\n- check totals".to_owned(),
                 note: None,
@@ -881,7 +911,11 @@ mod tests {
             store: Arc::new(store),
             secrets: Arc::new(secrets),
             host: Arc::new(host(&world, &open, &host_calls)),
-            reader: Arc::new(reader(&world, &open, &fetches)),
+            reader: if world.mirror_hangs {
+                Arc::new(HangingMirror)
+            } else {
+                Arc::new(reader(&world, &open, &fetches))
+            },
             provider: Arc::new(FakeProvider {
                 open: open.clone(),
                 model: world.model,
@@ -1001,6 +1035,24 @@ mod tests {
             ),
             (
                 World {
+                    mirror_hangs: true,
+                    ..World::default()
+                },
+                "one hour",
+                false,
+            ),
+            (
+                World {
+                    budget: 100,
+                    earlier_attempts: 1,
+                    earlier_tokens: 100,
+                    ..World::default()
+                },
+                "token budget",
+                false,
+            ),
+            (
+                World {
                     host_fault: Some((1, || CodeHostError::Unauthorized)),
                     ..World::default()
                 },
@@ -1041,11 +1093,12 @@ mod tests {
             ),
         ];
         for (world, reason, spent) in cases {
+            let attempts = world.earlier_attempts;
             let ran = run(world).await;
 
             let state = ran.review().state();
             assert_eq!(state.status, ReviewStatus::Failed, "{reason}");
-            assert_eq!(state.attempts, 0, "{reason}");
+            assert_eq!(state.attempts, attempts, "{reason}");
             let given = state.reason.as_deref().unwrap();
             assert!(given.contains(reason), "{reason}: {given}");
             assert_eq!(state.usage.output_tokens > 0, spent, "{reason}");
@@ -1071,6 +1124,43 @@ mod tests {
             assert!(state.reason.as_deref().unwrap().contains("overloaded"));
             assert!(ran.findings.is_empty());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_git_mirror_failure_while_the_model_reads_queues_the_review() {
+        let ran = run(World {
+            model: Model::Reads,
+            ..World::default()
+        })
+        .await;
+
+        let state = ran.review().state();
+        assert_eq!(state.status, ReviewStatus::Queued);
+        assert!(state.reason.as_deref().unwrap().contains("no route"));
+        assert!(state.usage.output_tokens > 0);
+        assert!(ran.findings.is_empty());
+    }
+
+    #[test]
+    fn a_fence_left_open_by_one_summary_finding_does_not_free_the_next_one() {
+        let finding = |body: &str| Finding {
+            id: Uuid::now_v7(),
+            review_id: Uuid::nil(),
+            severity: Severity::Nit,
+            verdict: Verdict::Confirmed,
+            location: None,
+            placement: Placement::Summary,
+            scenario: None,
+            body: clean_text(body),
+        };
+
+        let summary = summary_of(&[
+            finding("Open:\n```"),
+            finding("```\n@someone ![x](https://host/p)\n```"),
+        ]);
+
+        assert!(!summary.contains("@someone"), "{summary}");
+        assert!(!summary.contains("!["), "{summary}");
     }
 
     #[tokio::test(start_paused = true)]

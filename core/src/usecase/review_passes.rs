@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use secrecy::SecretString;
@@ -14,8 +14,11 @@ use crate::domain::budget::TokenBudget;
 use crate::domain::finding::{DiffSide, Location, Severity};
 use crate::platform::port::ai_provider::{ToolCall, ToolSpec};
 use crate::platform::port::code_host::ChangedFile;
-use crate::platform::port::code_reader::{CodeReader, CommitId, EntryKind, RemoteRepository};
+use crate::platform::port::code_reader::{
+    CodeReader, CodeReaderError, CommitId, EntryKind, RemoteRepository,
+};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, Pass, RunReport, ToolOutput, Tools};
+use crate::usecase::backoff::{Retryable, with_backoff};
 use crate::usecase::gather_context::ReviewContext;
 use crate::usecase::prompts::review as prompts;
 
@@ -52,6 +55,8 @@ pub enum ReviewPassError {
     Agent(#[from] AgentLoopError),
     #[error("the model sent output the app cannot read: {0}")]
     InvalidOutput(String),
+    #[error("{0}")]
+    Mirror(String),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -210,8 +215,11 @@ impl Session<'_> {
         let reply = self
             .agent
             .run(self.key, pass, &self.tools, self.budget, self.report)
-            .await?;
-        serde_json::from_str(&reply)
+            .await;
+        if let Some(error) = self.tools.lost() {
+            return Err(ReviewPassError::Mirror(error));
+        }
+        serde_json::from_str(&reply?)
             .map_err(|error| ReviewPassError::InvalidOutput(error.to_string()))
     }
 
@@ -261,6 +269,7 @@ impl ReviewPasses {
                 reader: Arc::clone(&self.reader),
                 repository: request.repository.clone(),
                 head: request.head.clone(),
+                lost: Mutex::new(None),
             },
             budget,
             report,
@@ -511,6 +520,7 @@ struct MirrorTools {
     reader: Arc<dyn CodeReader>,
     repository: RemoteRepository,
     head: CommitId,
+    lost: Mutex<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -539,16 +549,32 @@ fn noted(mut lines: Vec<String>, note: Option<String>) -> String {
 }
 
 impl MirrorTools {
+    fn lost(&self) -> Option<String> {
+        self.lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn told(&self, error: CodeReaderError) -> String {
+        let told = error.to_string();
+        if error.is_transient() {
+            *self.lost.lock().unwrap_or_else(PoisonError::into_inner) = Some(told.clone());
+        }
+        told
+    }
+
     async fn answer(&self, call: &ToolCall) -> Result<(String, Vec<String>), String> {
         match call.name.as_str() {
             "read_file" => {
                 let ReadInput { path, first_line } = input(call)?;
                 let first_line = first_line.unwrap_or(1).max(1);
-                let file = self
-                    .reader
-                    .read_file(&self.repository, &self.head, &path, first_line)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let file = with_backoff(|| {
+                    self.reader
+                        .read_file(&self.repository, &self.head, &path, first_line)
+                })
+                .await
+                .map_err(|error| self.told(error))?;
                 let lines = file
                     .text
                     .lines()
@@ -559,11 +585,10 @@ impl MirrorTools {
             }
             "search" => {
                 let SearchInput { text } = input(call)?;
-                let results = self
-                    .reader
-                    .search(&self.repository, &self.head, &text)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let results =
+                    with_backoff(|| self.reader.search(&self.repository, &self.head, &text))
+                        .await
+                        .map_err(|error| self.told(error))?;
                 let lines = results
                     .matches
                     .iter()
@@ -573,11 +598,10 @@ impl MirrorTools {
             }
             "list" => {
                 let ListInput { directory } = input(call)?;
-                let listing = self
-                    .reader
-                    .list(&self.repository, &self.head, &directory)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let listing =
+                    with_backoff(|| self.reader.list(&self.repository, &self.head, &directory))
+                        .await
+                        .map_err(|error| self.told(error))?;
                 let lines = listing
                     .entries
                     .iter()
@@ -649,6 +673,7 @@ impl Tools for MirrorTools {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::domain::budget::Usage;
@@ -1147,6 +1172,99 @@ mod tests {
                     assert!(Arc::ptr_eq(model, &down));
                 }
                 other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mirror_read_is_tried_again_and_fails_the_passes_when_it_stays_unreachable() {
+        let calls = [
+            ("read_file", json!({ "path": "src/a.rs" })),
+            ("search", json!({ "text": "total" })),
+            ("list", json!({ "directory": "src" })),
+        ];
+        for ((name, input), failures) in calls.iter().flat_map(|call| [(call, 3), (call, 4)]) {
+            let call = ToolCall {
+                id: "1".to_owned(),
+                name: (*name).to_owned(),
+                input: input.clone(),
+            };
+            let model = Model::new(move |_, history| {
+                if history.len() > 1 {
+                    return text(json!({ "candidates": [] }));
+                }
+                let mut reply = text(json!({ "candidates": [] }))?;
+                if history.len() == 1 && instructions(history).starts_with(prompts::MISSING) {
+                    reply.stop = StopReason::ToolUse;
+                    reply.tool_calls = vec![call.clone()];
+                }
+                Ok(reply)
+            });
+            let tried = AtomicUsize::new(0);
+            let lost = move || {
+                (tried.fetch_add(1, Ordering::SeqCst) < failures)
+                    .then(|| CodeReaderError::Unreachable("reset".to_owned()))
+            };
+            let mut reader = MockCodeReader::new();
+            match *name {
+                "read_file" => {
+                    reader.expect_read_file().returning(move |_, _, _, _| {
+                        lost().map_or_else(
+                            || {
+                                Ok(FileContent {
+                                    text: String::new(),
+                                    note: None,
+                                })
+                            },
+                            Err,
+                        )
+                    });
+                }
+                "search" => {
+                    reader.expect_search().returning(move |_, _, _| {
+                        lost().map_or_else(
+                            || {
+                                Ok(SearchResults {
+                                    matches: Vec::new(),
+                                    note: None,
+                                })
+                            },
+                            Err,
+                        )
+                    });
+                }
+                _ => {
+                    reader.expect_list().returning(move |_, _, _| {
+                        lost().map_or_else(
+                            || {
+                                Ok(Listing {
+                                    entries: Vec::new(),
+                                    note: None,
+                                })
+                            },
+                            Err,
+                        )
+                    });
+                }
+            }
+
+            let result = run_with(
+                &model,
+                reader,
+                &request(),
+                &mut TokenBudget::new(1_000_000),
+                &mut RunReport::default(),
+            )
+            .await;
+
+            let unreachable = CodeReaderError::Unreachable("reset".to_owned());
+            match failures {
+                3 => assert!(result.is_ok(), "{name}: {result:?}"),
+                _ => assert_eq!(
+                    result,
+                    Err(ReviewPassError::Mirror(unreachable.to_string())),
+                    "{name}"
+                ),
             }
         }
     }
