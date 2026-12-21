@@ -1,10 +1,13 @@
 use std::any::Any;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::domain::finding::Finding;
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::repository::{Repository, Settings};
+use crate::domain::review::{NewReview, Review};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
@@ -57,4 +60,30 @@ pub trait Store: Send + Sync {
         tx: &mut Tx,
         page: PageRequest,
     ) -> Result<Page<Repository>, StoreError>;
+
+    async fn insert_review(&self, tx: &mut Tx, review: &NewReview) -> Result<bool, StoreError>;
+
+    async fn update_review(&self, tx: &mut Tx, review: &Review) -> Result<(), StoreError>;
+
+    async fn claim_queued_review(&self, tx: &mut Tx) -> Result<Option<Review>, StoreError>;
+
+    async fn review(&self, tx: &mut Tx, id: Uuid) -> Result<Option<Review>, StoreError>;
+
+    async fn reviews_created_since(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<u64, StoreError>;
+
+    async fn reviews(&self, tx: &mut Tx, page: PageRequest) -> Result<Page<Review>, StoreError>;
+
+    async fn insert_findings(&self, tx: &mut Tx, findings: &[Finding]) -> Result<(), StoreError>;
+
+    async fn findings(
+        &self,
+        tx: &mut Tx,
+        review_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Finding>, StoreError>;
 }
