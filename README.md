@@ -1,2 +1,3 @@
-# jarvis
-Desktop PR reviewer agent (Rust + Tauri) with its AI workflow
+# Jarvis
+
+A desktop pull request reviewer built with Rust and Tauri. See `CLAUDE.md` and `docs/epics/`.

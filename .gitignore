@@ -1,0 +1,11 @@
+target/
+node_modules/
+dist/
+.env
+.env.local
+.DS_Store
+__pycache__/
+.claude/worktrees/
+.claude/settings.local.json
+ui/test-results/
+ui/playwright-report/
