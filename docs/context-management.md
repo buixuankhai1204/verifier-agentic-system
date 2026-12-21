@@ -16,11 +16,11 @@ their output 28%, agent results 9%, the model's own text 4%.
    `Report file` and reply in one line. `merge-task.py` does the whole merge in one call. While a PR's
    reports are still coming in, reply in one line and run nothing. `bashOutputMaxChars` (10000 in
    `.claude/settings.json`) saves longer shell output to a file and returns a preview.
-3. **One session per few merges.** After six merges, start no new task, let the running ones finish,
-   and hand the run to a new session without asking the user (`epic-run` §3): it costs one
-   `epic-state` call, no summary is written, and the history is empty. If the app refuses to start
-   one, keep going here and rely on compaction.
-4. **Compaction is the safety net, set early.** Auto-compact is a per-model setting
+3. **A new session after a compaction.** Once a session has been compacted, it starts no new task,
+   lets the running ones finish, and hands the run to a new session without asking the user
+   (`epic-run` §3): the new one costs one `epic-state` call and its history is empty. If the app
+   refuses to start one, keep going here.
+4. **Compaction is the trigger, set early.** Auto-compact is a per-model setting
    (`autoCompactWindow`, in tokens, at least 100000; `/autocompact` writes it). Hooks make it safe:
    `SessionStart` and `PreCompact` (`.claude/hooks/epic-context.sh`) name the running epics and tell the
    summary to keep decisions and the next step and to drop reports, output and diffs. Both are silent
