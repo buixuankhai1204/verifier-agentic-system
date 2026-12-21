@@ -3,6 +3,7 @@ use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonS
 use pr_reviewer_core::domain::pagination::Page;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{Review, ReviewStatus};
+use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
 use pr_reviewer_core::usecase::settings::SavedTokens;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -215,6 +216,42 @@ impl From<Finding> for FindingResponse {
             },
             scenario: finding.scenario,
             body: finding.body,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatusResponse {
+    scanning: bool,
+    last_finished_at: Option<String>,
+    repositories: PageResponse<RepositoryScanResponse>,
+}
+
+impl From<ScanStatus> for ScanStatusResponse {
+    fn from(status: ScanStatus) -> Self {
+        Self {
+            scanning: status.scanning,
+            last_finished_at: status.last_finished_at.map(|at| at.to_rfc3339()),
+            repositories: status.repositories.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryScanResponse {
+    repository_id: Uuid,
+    daily_limit_reached: bool,
+    error: Option<String>,
+}
+
+impl From<RepositoryScan> for RepositoryScanResponse {
+    fn from(scan: RepositoryScan) -> Self {
+        Self {
+            repository_id: scan.repository_id,
+            daily_limit_reached: scan.daily_limit_reached,
+            error: scan.error,
         }
     }
 }

@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{QueryBuilder, Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::integer;
@@ -92,12 +92,15 @@ pub(super) async fn update(
 
 pub(super) async fn claim_queued(
     connection: &mut SqliteConnection,
+    skipping: &[Uuid],
 ) -> Result<Option<Review>, StoreError> {
-    let oldest =
-        sqlx::query("SELECT * FROM reviews WHERE status = ? ORDER BY created_at, id LIMIT 1")
-            .bind(status_name(ReviewStatus::Queued))
-            .fetch_optional(&mut *connection)
-            .await?;
+    let mut query = QueryBuilder::new("SELECT * FROM reviews WHERE status = ");
+    query.push_bind(status_name(ReviewStatus::Queued));
+    for id in skipping {
+        query.push(" AND id != ").push_bind(*id);
+    }
+    query.push(" ORDER BY created_at, id LIMIT 1");
+    let oldest = query.build().fetch_optional(&mut *connection).await?;
     let Some(mut review) = oldest.as_ref().map(read).transpose()? else {
         return Ok(None);
     };
@@ -151,6 +154,33 @@ pub(super) async fn list(
         .iter()
         .map(read)
         .collect::<Result<_, _>>()?;
+    Ok(Page {
+        items,
+        total: integer(total)?,
+        request: page,
+    })
+}
+
+pub(super) async fn list_with_status(
+    connection: &mut SqliteConnection,
+    status: ReviewStatus,
+    page: PageRequest,
+) -> Result<Page<Review>, StoreError> {
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM reviews WHERE status = ?")
+        .bind(status_name(status))
+        .fetch_one(&mut *connection)
+        .await?;
+    let items = sqlx::query(
+        "SELECT * FROM reviews WHERE status = ? ORDER BY created_at, id LIMIT ? OFFSET ?",
+    )
+    .bind(status_name(status))
+    .bind(i64::from(page.per_page()))
+    .bind(integer::<_, i64>(page.offset())?)
+    .fetch_all(connection)
+    .await?
+    .iter()
+    .map(read)
+    .collect::<Result<_, _>>()?;
     Ok(Page {
         items,
         total: integer(total)?,

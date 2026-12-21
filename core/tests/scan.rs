@@ -1,0 +1,845 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::{DateTime, TimeDelta, Utc};
+use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::pagination::PageRequest;
+use pr_reviewer_core::domain::repository::{Repository, Settings};
+use pr_reviewer_core::domain::review::{NewReview, Review, ReviewStatus};
+use pr_reviewer_core::platform::port::ai_provider::{
+    AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
+};
+use pr_reviewer_core::platform::port::code_host::{
+    Account, ChangedFile, CodeHost, CodeHostError, CommentKind, Commit, IssueComment,
+    NewReview as Submission, PullRequest, PullReview, Reaction, RepoName, ReviewComment,
+    TokenCheck,
+};
+use pr_reviewer_core::platform::port::code_reader::{
+    CodeReader, CodeReaderError, CommitId, FileContent, Listing, RemoteRepository, SearchResults,
+};
+use pr_reviewer_core::platform::port::secret_store::{SecretError, SecretKind, SecretStore};
+use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor, Tx};
+use pr_reviewer_core::usecase::learn::Learn;
+use pr_reviewer_core::usecase::post_review::PostReview;
+use pr_reviewer_core::usecase::run_review::RunReview;
+use pr_reviewer_core::usecase::scan::{
+    DrainQueue, ReadScanStatus, Recover, RepositoryScan, ReviewNow, ReviewNowError, Scan, ScanState,
+};
+use secrecy::{ExposeSecret, SecretString};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn secret(kind: SecretKind) -> String {
+    let name = match kind {
+        SecretKind::AiKey => "ai",
+        SecretKind::GithubToken => "host",
+    };
+    [name, "value", "under", "test"].join("-")
+}
+
+struct Secrets;
+
+#[async_trait]
+impl SecretStore for Secrets {
+    async fn read(&self, kind: SecretKind) -> Result<Option<SecretString>, SecretError> {
+        Ok(Some(SecretString::from(secret(kind))))
+    }
+
+    async fn save(&self, _kind: SecretKind, _secret: &SecretString) -> Result<(), SecretError> {
+        unreachable!("scanning saves no token")
+    }
+
+    async fn delete(&self, _kind: SecretKind) -> Result<(), SecretError> {
+        unreachable!("scanning deletes no token")
+    }
+}
+
+#[derive(Default)]
+struct GitHub {
+    pulls: Mutex<Vec<PullRequest>>,
+    broken: Mutex<HashSet<String>>,
+    refuses_posts: Mutex<bool>,
+    unavailable_runs: Mutex<bool>,
+    runs: Mutex<Vec<u64>>,
+    posted: Mutex<Vec<u64>>,
+    seeded: Mutex<Vec<String>>,
+    feedback_read: Mutex<Vec<u64>>,
+}
+
+impl GitHub {
+    fn open(&self, pull: PullRequest) {
+        self.pulls.lock().unwrap().push(pull);
+    }
+
+    fn runs(&self) -> Vec<u64> {
+        let mut runs = self.runs.lock().unwrap().clone();
+        runs.sort_unstable();
+        runs
+    }
+}
+
+#[async_trait]
+impl CodeHost for GitHub {
+    async fn check_token(&self, _token: &SecretString) -> Result<TokenCheck, CodeHostError> {
+        Ok(TokenCheck::Accepted(Account {
+            id: 1,
+            login: "me".to_owned(),
+        }))
+    }
+
+    async fn head_commit(
+        &self,
+        _token: &SecretString,
+        repo: &RepoName,
+    ) -> Result<String, CodeHostError> {
+        self.seeded.lock().unwrap().push(repo.name.clone());
+        Ok(HEAD.to_owned())
+    }
+
+    async fn open_pull_requests(
+        &self,
+        token: &SecretString,
+        repo: &RepoName,
+    ) -> Result<Vec<PullRequest>, CodeHostError> {
+        if self.broken.lock().unwrap().contains(&repo.name) {
+            return Err(CodeHostError::Forbidden(format!(
+                "not with {}",
+                token.expose_secret()
+            )));
+        }
+        Ok(self.pulls.lock().unwrap().clone())
+    }
+
+    async fn pull_request(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        number: u64,
+    ) -> Result<PullRequest, CodeHostError> {
+        Ok(self
+            .pulls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|pull| pull.number == number)
+            .cloned()
+            .expect("an open pull request"))
+    }
+
+    async fn changed_files(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        number: u64,
+    ) -> Result<Vec<ChangedFile>, CodeHostError> {
+        self.runs.lock().unwrap().push(number);
+        if *self.unavailable_runs.lock().unwrap() {
+            return Err(CodeHostError::Unavailable(503));
+        }
+        Ok(Vec::new())
+    }
+
+    async fn review_comments(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        number: u64,
+    ) -> Result<Vec<ReviewComment>, CodeHostError> {
+        self.feedback_read.lock().unwrap().push(number);
+        Ok(Vec::new())
+    }
+
+    async fn issue_comments(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        _number: u64,
+    ) -> Result<Vec<IssueComment>, CodeHostError> {
+        Ok(Vec::new())
+    }
+
+    async fn reviews(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        _number: u64,
+    ) -> Result<Vec<PullReview>, CodeHostError> {
+        Ok(Vec::new())
+    }
+
+    async fn commits(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        _number: u64,
+    ) -> Result<Vec<Commit>, CodeHostError> {
+        Ok(Vec::new())
+    }
+
+    async fn reactions(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        _kind: CommentKind,
+        _comment_id: u64,
+    ) -> Result<Vec<Reaction>, CodeHostError> {
+        Ok(Vec::new())
+    }
+
+    async fn has_write_access(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        login: &str,
+    ) -> Result<bool, CodeHostError> {
+        match login {
+            "writer" => Ok(true),
+            "gone" => Err(CodeHostError::NotFound("no such user".to_owned())),
+            "unknown" => Err(CodeHostError::Forbidden("cannot tell".to_owned())),
+            _ => Ok(false),
+        }
+    }
+
+    async fn create_review(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+        number: u64,
+        _review: &Submission,
+    ) -> Result<u64, CodeHostError> {
+        self.posted.lock().unwrap().push(number);
+        if *self.refuses_posts.lock().unwrap() {
+            return Err(CodeHostError::Unprocessable("no".to_owned()));
+        }
+        Ok(500 + number)
+    }
+}
+
+struct Reader;
+
+#[async_trait]
+impl CodeReader for Reader {
+    async fn fetch(
+        &self,
+        _repository: &RemoteRepository,
+        _commits: &[CommitId],
+        _token: &SecretString,
+    ) -> Result<(), CodeReaderError> {
+        Ok(())
+    }
+
+    async fn read_file(
+        &self,
+        _repository: &RemoteRepository,
+        _commit: &CommitId,
+        _path: &str,
+        _first_line: usize,
+    ) -> Result<FileContent, CodeReaderError> {
+        Ok(FileContent {
+            text: String::new(),
+            note: None,
+        })
+    }
+
+    async fn search(
+        &self,
+        _repository: &RemoteRepository,
+        _commit: &CommitId,
+        _text: &str,
+    ) -> Result<SearchResults, CodeReaderError> {
+        Ok(SearchResults {
+            matches: Vec::new(),
+            note: None,
+        })
+    }
+
+    async fn list(
+        &self,
+        _repository: &RemoteRepository,
+        _commit: &CommitId,
+        _directory: &str,
+    ) -> Result<Listing, CodeReaderError> {
+        Ok(Listing {
+            entries: Vec::new(),
+            note: None,
+        })
+    }
+}
+
+struct Model;
+
+#[async_trait]
+impl AiProvider for Model {
+    async fn check_key(&self, _key: &SecretString) -> Result<KeyCheck, AiError> {
+        Ok(KeyCheck::Accepted)
+    }
+
+    async fn reply(
+        &self,
+        _key: &SecretString,
+        _prompt: &Prompt,
+        _history: &[Message],
+    ) -> Result<Reply, ReplyFailure> {
+        Ok(Reply {
+            turn: AssistantTurn(serde_json::Value::Null),
+            text: r#"{"candidates":[],"verdicts":[],"comments":[],"lessons":[]}"#.to_owned(),
+            tool_calls: Vec::new(),
+            stop: StopReason::EndTurn,
+            usage: Default::default(),
+            model: "model-served".to_owned(),
+            fell_back: false,
+        })
+    }
+}
+
+struct FailsSecondTransaction {
+    store: Arc<SqliteStore>,
+    begun: AtomicUsize,
+}
+
+#[async_trait]
+impl Transactor for FailsSecondTransaction {
+    async fn begin(&self) -> Result<Box<Tx>, StoreError> {
+        if self.begun.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(StoreError::Failed("busy".to_owned()));
+        }
+        self.store.begin().await
+    }
+}
+
+struct App {
+    store: Arc<SqliteStore>,
+    github: Arc<GitHub>,
+    state: Arc<ScanState>,
+    _data: TempDir,
+}
+
+impl App {
+    async fn new() -> Self {
+        let data = TempDir::new().unwrap();
+        let store = SqliteStore::open(&data.path().join("test.sqlite"))
+            .await
+            .unwrap();
+        Self {
+            store: Arc::new(store),
+            github: Arc::new(GitHub::default()),
+            state: Arc::new(ScanState::default()),
+            _data: data,
+        }
+    }
+
+    async fn watch(&self, name: &str, auto_post: bool) -> Uuid {
+        let mut repository = Repository::watch(Uuid::new_v4(), "acme".to_owned(), name.to_owned());
+        repository.auto_post = auto_post;
+        let mut tx = self.store.begin().await.unwrap();
+        self.store
+            .insert_repository(tx.as_mut(), &repository)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        repository.id
+    }
+
+    async fn limit(&self, daily: u32) {
+        let settings = Settings::new("model", 1_000, daily).unwrap();
+        let mut tx = self.store.begin().await.unwrap();
+        self.store
+            .save_settings(tx.as_mut(), &settings)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    fn scanner(&self) -> Scan {
+        Scan {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+            secrets: Arc::new(Secrets),
+            host: self.github.clone(),
+            learn: Learn {
+                transactor: self.store.clone(),
+                store: self.store.clone(),
+                lessons: self.store.clone(),
+                secrets: Arc::new(Secrets),
+                host: self.github.clone(),
+                reader: Arc::new(Reader),
+                provider: Arc::new(Model),
+            },
+            state: self.state.clone(),
+        }
+    }
+
+    async fn scan(&self) {
+        self.scanner().run(Utc::now()).await.unwrap();
+    }
+
+    fn queue(&self) -> DrainQueue {
+        DrainQueue {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+            run_review: RunReview {
+                transactor: self.store.clone(),
+                store: self.store.clone(),
+                lessons: self.store.clone(),
+                secrets: Arc::new(Secrets),
+                host: self.github.clone(),
+                reader: Arc::new(Reader),
+                provider: Arc::new(Model),
+            },
+            post_review: PostReview {
+                transactor: self.store.clone(),
+                store: self.store.clone(),
+                secrets: Arc::new(Secrets),
+                host: self.github.clone(),
+            },
+        }
+    }
+
+    async fn drain(&self) {
+        self.queue().run().await.unwrap();
+    }
+
+    async fn recover(&self) {
+        Recover {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+        }
+        .run()
+        .await
+        .unwrap();
+    }
+
+    async fn review_now(&self, id: Uuid) -> Result<Review, ReviewNowError> {
+        ReviewNow {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+        }
+        .run(id)
+        .await
+    }
+
+    async fn status(&self, now: DateTime<Utc>) -> Vec<RepositoryScan> {
+        ReadScanStatus {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+            state: self.state.clone(),
+        }
+        .run(now, PageRequest::new(1, 20))
+        .await
+        .unwrap()
+        .repositories
+        .items
+    }
+
+    async fn reviews(&self) -> Vec<Review> {
+        let mut tx = self.store.begin().await.unwrap();
+        let mut reviews = self
+            .store
+            .reviews(tx.as_mut(), PageRequest::new(1, 100))
+            .await
+            .unwrap()
+            .items;
+        reviews.sort_by_key(|review| review.state().number);
+        reviews
+    }
+
+    async fn numbers(&self) -> Vec<u64> {
+        self.reviews()
+            .await
+            .iter()
+            .map(|review| review.state().number)
+            .collect()
+    }
+
+    async fn statuses(&self) -> Vec<ReviewStatus> {
+        self.reviews()
+            .await
+            .iter()
+            .map(|review| review.state().status)
+            .collect()
+    }
+
+    async fn stored(&self, repository_id: Uuid, number: u64, status: ReviewStatus) -> Uuid {
+        let new = NewReview {
+            id: Uuid::new_v4(),
+            repository_id,
+            number,
+            title: "Stored".to_owned(),
+            head_sha: HEAD.to_owned(),
+            created_at: Utc::now(),
+        };
+        let mut tx = self.store.begin().await.unwrap();
+        self.store.insert_review(tx.as_mut(), &new).await.unwrap();
+        let mut state = Review::queued(new.clone()).state().clone();
+        state.status = status;
+        self.store
+            .update_review(tx.as_mut(), &Review::restore(state))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        new.id
+    }
+}
+
+fn pull(number: u64, branch: &str) -> PullRequest {
+    PullRequest {
+        number,
+        title: format!("Change {number}"),
+        body: String::new(),
+        author: None,
+        head_branch: branch.to_owned(),
+        head_sha: HEAD.to_owned(),
+        head_in_repository: true,
+        base_branch: "main".to_owned(),
+        base_sha: HEAD.to_owned(),
+        draft: false,
+        changed_files: Some(0),
+    }
+}
+
+fn fork(number: u64, author: &str) -> PullRequest {
+    PullRequest {
+        head_in_repository: false,
+        author: Some(Account {
+            id: number,
+            login: author.to_owned(),
+        }),
+        ..pull(number, "task/fork")
+    }
+}
+
+#[tokio::test]
+async fn only_matching_branches_with_a_trusted_head_are_queued() {
+    let app = App::new().await;
+    let repository = app.watch("web", false).await;
+    app.github.open(pull(1, "task/epic/T1"));
+    app.github.open(pull(2, "feature/other"));
+    app.github.open(fork(3, "stranger"));
+    app.github.open(fork(4, "writer"));
+    app.github.open(fork(5, "gone"));
+    app.github.open(PullRequest {
+        author: None,
+        ..fork(6, "writer")
+    });
+
+    app.scan().await;
+
+    assert_eq!(app.numbers().await, [1, 4]);
+    assert_eq!(app.status(Utc::now()).await[0].error, None);
+    assert_eq!(app.reviews().await[0].state().repository_id, repository);
+}
+
+#[tokio::test]
+async fn a_fork_whose_access_cannot_be_read_is_reported_and_the_others_are_still_queued() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(fork(1, "unknown"));
+    app.github.open(pull(2, "task/b"));
+
+    app.scan().await;
+
+    assert_eq!(app.numbers().await, [2]);
+    let error = app.status(Utc::now()).await[0].error.clone().unwrap();
+    assert!(error.contains("cannot tell"), "{error}");
+}
+
+#[tokio::test]
+async fn overlapping_ticks_and_a_restart_never_review_one_head_twice() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+    app.github.open(pull(2, "task/b"));
+
+    let (first, second) = (app.scanner(), app.scanner());
+    let now = Utc::now();
+    let (one, two) = tokio::join!(first.run(now), second.run(now));
+    one.unwrap();
+    two.unwrap();
+    let (first, second) = (app.queue(), app.queue());
+    let (one, two) = tokio::join!(first.run(), second.run());
+    one.unwrap();
+    two.unwrap();
+    app.recover().await;
+    app.scan().await;
+    app.drain().await;
+
+    assert_eq!(app.numbers().await, [1, 2]);
+    assert_eq!(app.github.runs(), [1, 2]);
+}
+
+#[tokio::test]
+async fn a_restart_queues_running_reviews_again_and_returns_posting_ones_to_draft() {
+    let app = App::new().await;
+    let repository = app.watch("web", true).await;
+    for (number, status) in [
+        (1, ReviewStatus::Running),
+        (2, ReviewStatus::Posting),
+        (3, ReviewStatus::Draft),
+        (4, ReviewStatus::Failed),
+    ] {
+        app.stored(repository, number, status).await;
+    }
+
+    app.recover().await;
+
+    assert_eq!(
+        app.statuses().await,
+        [
+            ReviewStatus::Queued,
+            ReviewStatus::Draft,
+            ReviewStatus::Draft,
+            ReviewStatus::Failed
+        ]
+    );
+    assert!(app.reviews().await[1].state().reason.is_some());
+}
+
+#[tokio::test]
+async fn every_interrupted_review_is_recovered_when_there_are_more_than_a_page() {
+    let app = App::new().await;
+    let repository = app.watch("web", false).await;
+    for number in 1..=101 {
+        app.stored(repository, number, ReviewStatus::Running).await;
+    }
+
+    app.recover().await;
+
+    let mut tx = app.store.begin().await.unwrap();
+    let left = app
+        .store
+        .reviews_with_status(tx.as_mut(), ReviewStatus::Running, PageRequest::new(1, 1))
+        .await
+        .unwrap();
+    assert_eq!(left.total, 0);
+}
+
+#[tokio::test]
+async fn a_restarted_post_stays_a_draft_even_with_auto_post_on() {
+    let app = App::new().await;
+    let repository = app.watch("web", true).await;
+    app.github.open(pull(1, "task/a"));
+    app.stored(repository, 1, ReviewStatus::Posting).await;
+
+    app.recover().await;
+    app.scan().await;
+    app.drain().await;
+
+    assert_eq!(app.statuses().await, [ReviewStatus::Draft]);
+    assert!(app.github.posted.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_fresh_draft_is_posted_only_with_auto_post_on() {
+    for (auto_post, expected, posts) in [
+        (true, ReviewStatus::Posted, vec![1]),
+        (false, ReviewStatus::Draft, vec![]),
+    ] {
+        let app = App::new().await;
+        app.watch("web", auto_post).await;
+        app.github.open(pull(1, "task/a"));
+
+        app.scan().await;
+        app.drain().await;
+
+        assert_eq!(app.statuses().await, [expected], "{auto_post}");
+        assert_eq!(*app.github.posted.lock().unwrap(), posts, "{auto_post}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_auto_post_leaves_a_draft_that_is_not_posted_again() {
+    let app = App::new().await;
+    app.watch("web", true).await;
+    app.github.open(pull(1, "task/a"));
+    *app.github.refuses_posts.lock().unwrap() = true;
+
+    app.scan().await;
+    app.drain().await;
+    app.scan().await;
+    app.drain().await;
+
+    let review = app.reviews().await.remove(0);
+    assert_eq!(review.state().status, ReviewStatus::Draft);
+    assert!(review.state().reason.is_some());
+    assert_eq!(*app.github.posted.lock().unwrap(), [1]);
+}
+
+#[tokio::test]
+async fn one_repository_failing_does_not_stop_the_others_and_its_error_hides_the_token() {
+    let app = App::new().await;
+    let broken = app.watch("api", false).await;
+    let healthy = app.watch("web", false).await;
+    app.github.broken.lock().unwrap().insert("api".to_owned());
+    app.github.open(pull(1, "task/a"));
+
+    app.scan().await;
+
+    let status = app.status(Utc::now()).await;
+    assert_eq!(status[0].repository_id, broken);
+    let error = status[0].error.clone().unwrap();
+    assert!(error.contains("not with [token]"), "{error}");
+    assert_eq!(
+        (status[1].repository_id, &status[1].error),
+        (healthy, &None)
+    );
+    assert_eq!(app.reviews().await[0].state().repository_id, healthy);
+
+    app.github.broken.lock().unwrap().clear();
+    app.scan().await;
+
+    assert_eq!(app.status(Utc::now()).await[0].error, None);
+}
+
+#[tokio::test]
+async fn each_scan_runs_the_learn_pass_and_a_new_repository_gets_the_first_one() {
+    let app = App::new().await;
+    let first = app.watch("api", false).await;
+    let posted = app.stored(first, 9, ReviewStatus::Posted).await;
+    let mut tx = app.store.begin().await.unwrap();
+    let review = app
+        .store
+        .review(tx.as_mut(), posted)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut state = review.state().clone();
+    state.github = Some(pr_reviewer_core::domain::review::GithubIds {
+        review_id: 1,
+        comment_ids: Vec::new(),
+    });
+    app.store
+        .update_review(tx.as_mut(), &Review::restore(state))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    app.scan().await;
+    app.watch("web", false).await;
+    app.scan().await;
+
+    assert_eq!(*app.github.seeded.lock().unwrap(), ["api", "web"]);
+    assert_eq!(*app.github.feedback_read.lock().unwrap(), [9, 9]);
+}
+
+#[tokio::test]
+async fn the_daily_limit_stops_queueing_until_a_day_has_passed() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.limit(2).await;
+    for number in [3, 1, 2] {
+        app.github.open(pull(number, "task/a"));
+    }
+    let now = Utc::now();
+
+    assert!(!app.status(now).await[0].daily_limit_reached);
+    app.scanner().run(now).await.unwrap();
+    app.scanner().run(now).await.unwrap();
+
+    assert_eq!(app.numbers().await, [1, 2]);
+    assert!(app.status(now).await[0].daily_limit_reached);
+
+    let tomorrow = now + TimeDelta::hours(25);
+    assert!(!app.status(tomorrow).await[0].daily_limit_reached);
+    app.scanner().run(tomorrow).await.unwrap();
+
+    assert_eq!(app.numbers().await, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn each_watched_repository_has_its_own_daily_limit() {
+    let app = App::new().await;
+    app.watch("api", false).await;
+    app.watch("web", false).await;
+    app.limit(2).await;
+    for number in [1, 2, 3] {
+        app.github.open(pull(number, "task/a"));
+    }
+    let now = Utc::now();
+
+    app.scanner().run(now).await.unwrap();
+
+    assert_eq!(app.numbers().await, [1, 1, 2, 2]);
+    let reached: Vec<bool> = app
+        .status(now)
+        .await
+        .iter()
+        .map(|repository| repository.daily_limit_reached)
+        .collect();
+    assert_eq!(reached, [true, true]);
+}
+
+#[tokio::test]
+async fn a_draft_that_cannot_be_auto_posted_for_a_store_error_does_not_stop_the_drain() {
+    let app = App::new().await;
+    app.watch("web", true).await;
+    app.github.open(pull(1, "task/a"));
+    app.github.open(pull(2, "task/b"));
+    app.scan().await;
+    let mut queue = app.queue();
+    queue.transactor = Arc::new(FailsSecondTransaction {
+        store: app.store.clone(),
+        begun: AtomicUsize::new(0),
+    });
+
+    queue.run().await.unwrap();
+
+    assert_eq!(app.github.runs(), [1, 2]);
+    assert_eq!(app.github.posted.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_review_queued_again_by_a_transient_failure_waits_for_the_next_drain() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+    *app.github.unavailable_runs.lock().unwrap() = true;
+    app.scan().await;
+
+    app.drain().await;
+
+    let review = app.reviews().await.remove(0);
+    assert_eq!(
+        (review.state().status, review.state().attempts),
+        (ReviewStatus::Queued, 1)
+    );
+}
+
+#[tokio::test]
+async fn only_a_failed_review_is_queued_again_and_its_attempts_start_over() {
+    let app = App::new().await;
+    let repository = app.watch("web", false).await;
+    let failed = app.stored(repository, 1, ReviewStatus::Failed).await;
+
+    let review = app.review_now(failed).await.unwrap();
+
+    assert_eq!(
+        (review.state().status, review.state().attempts),
+        (ReviewStatus::Queued, 0)
+    );
+    assert_eq!(app.statuses().await, [ReviewStatus::Queued]);
+    assert!(matches!(
+        app.review_now(failed).await,
+        Err(ReviewNowError::NotFailed(_))
+    ));
+    for (number, status) in [
+        (2, ReviewStatus::Running),
+        (3, ReviewStatus::Draft),
+        (4, ReviewStatus::Posting),
+        (5, ReviewStatus::Posted),
+        (6, ReviewStatus::Stale),
+    ] {
+        let id = app.stored(repository, number, status).await;
+        assert!(
+            matches!(app.review_now(id).await, Err(ReviewNowError::NotFailed(_))),
+            "{status:?}"
+        );
+    }
+    assert_eq!(
+        app.review_now(Uuid::nil()).await,
+        Err(ReviewNowError::UnknownReview)
+    );
+}

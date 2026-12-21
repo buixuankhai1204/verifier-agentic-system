@@ -320,7 +320,7 @@ async fn add(store: &SqliteStore, review: &NewReview) -> bool {
 
 async fn claim(store: &SqliteStore) -> Option<Review> {
     let mut tx = store.begin().await.unwrap();
-    let claimed = store.claim_queued_review(tx.as_mut()).await.unwrap();
+    let claimed = store.claim_queued_review(tx.as_mut(), &[]).await.unwrap();
     tx.commit().await.unwrap();
     claimed
 }
@@ -364,7 +364,7 @@ async fn concurrent_claimers_get_different_reviews_oldest_first() {
     add(&store, &older).await;
     let mut first = store.begin().await.unwrap();
     let first_claim = store
-        .claim_queued_review(first.as_mut())
+        .claim_queued_review(first.as_mut(), &[])
         .await
         .unwrap()
         .unwrap();

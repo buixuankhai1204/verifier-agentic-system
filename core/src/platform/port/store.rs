@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::domain::finding::Finding;
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::repository::{Repository, Settings};
-use crate::domain::review::{NewReview, Review};
+use crate::domain::review::{NewReview, Review, ReviewStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
@@ -65,7 +65,18 @@ pub trait Store: Send + Sync {
 
     async fn update_review(&self, tx: &mut Tx, review: &Review) -> Result<(), StoreError>;
 
-    async fn claim_queued_review(&self, tx: &mut Tx) -> Result<Option<Review>, StoreError>;
+    async fn claim_queued_review(
+        &self,
+        tx: &mut Tx,
+        skipping: &[Uuid],
+    ) -> Result<Option<Review>, StoreError>;
+
+    async fn reviews_with_status(
+        &self,
+        tx: &mut Tx,
+        status: ReviewStatus,
+        page: PageRequest,
+    ) -> Result<Page<Review>, StoreError>;
 
     async fn review(&self, tx: &mut Tx, id: Uuid) -> Result<Option<Review>, StoreError>;
 

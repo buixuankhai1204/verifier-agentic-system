@@ -167,6 +167,7 @@ impl Review {
     pub fn review_now(&mut self) -> Result<(), IllegalTransition> {
         self.advance(ReviewStatus::Failed, ReviewStatus::Queued)?;
         self.0.attempts = 0;
+        self.0.usage = TokenUsage::default();
         Ok(())
     }
 
@@ -318,6 +319,7 @@ mod tests {
             (0, Queued)
         );
         assert_eq!(review.state().reason, None);
+        assert_eq!(review.state().usage, TokenUsage::default());
     }
 
     #[test]
