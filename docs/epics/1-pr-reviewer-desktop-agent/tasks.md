@@ -7,12 +7,14 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
 | T1 | Scaffold the app and its CI | pr-reviewer | infra | — | 1 | M | security-reviewer | #4 |
-| T2 | Store repositories and reviews | pr-reviewer | migration | T1 | 2 | M | migration-reviewer | #5 |
+| T2 | Model repositories, reviews and findings | pr-reviewer | endpoint | T1 | 2 | M | — | #5 |
+| T14 | Open the database and store settings and repositories | pr-reviewer | migration | T2 | 3 | M | migration-reviewer | #18 |
+| T15 | Store reviews and findings | pr-reviewer | migration | T14 | 4 | M | concurrency-reviewer | #19 |
 | T4 | Read pull requests and post reviews on GitHub | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #6 |
 | T5 | Read code from a bare git mirror | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #7 |
 | T6 | Run a tool loop against the AI provider | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #8 |
-| T3 | Save tokens and watch a repository | pr-reviewer | web | T2, T4, T6 | 3 | M | security-reviewer | #9 |
-| T7 | Review a pull request: hunt, disprove, write | pr-reviewer | job | T2, T4, T5, T6, T13 | 4 | L | security-reviewer, concurrency-reviewer | #10 |
+| T3 | Save tokens and watch a repository | pr-reviewer | web | T14, T4, T6 | 3 | M | security-reviewer | #9 |
+| T7 | Review a pull request: hunt, disprove, write | pr-reviewer | job | T15, T4, T5, T6, T13 | 4 | L | security-reviewer, concurrency-reviewer | #10 |
 | T13 | Gather related code and the user's checks | pr-reviewer | job | T4, T5 | 3 | M | security-reviewer | #11 |
 | T8 | Show drafts and post them once | pr-reviewer | web | T3, T7 | 5 | L | security-reviewer, concurrency-reviewer | #12 |
 | T10 | Propose and use lessons | pr-reviewer | job | T7 | 5 | M | security-reviewer, migration-reviewer | #13 |
@@ -25,9 +27,10 @@ Every task also gets the `verifier` and `code-reviewer`. Paths are from the repo
 ```mermaid
 flowchart LR
     T1 --> T2 & T4 & T5 & T6
-    T2 & T4 & T6 --> T3
+    T2 --> T14 --> T15
+    T14 & T4 & T6 --> T3
     T4 & T5 --> T13
-    T2 & T4 & T5 & T6 & T13 --> T7
+    T15 & T4 & T5 & T6 & T13 --> T7
     T3 & T7 --> T8
     T7 --> T10
     T8 & T10 --> T9
@@ -55,24 +58,56 @@ flowchart LR
 - **Environment:** none
 - **Out of scope:** any behaviour, signed installers
 
-## T2 — Store repositories and reviews
+## T2 — Model repositories, reviews and findings
 
-- **Goal:** the SQLite schema, domain types and store that keep one review per head.
+- **Goal:** the domain types and state rules for reviews.
+- **Requirements:** R9, R15, R19
+- **Diagram steps:** none
+- **Skill:** none
+- **Files:** `core/src/domain/{repository,review,finding,pagination}.rs`
+- **Done when:**
+  - [ ] review state changes are methods that reject illegal transitions
+  - [ ] queued is reached again only from running (restart, retry) or from failed (Review now)
+  - [ ] the third transient failure fails the review
+  - [ ] findings keep a severity and confirmed or rejected with a reason
+  - [ ] a review carries its coverage record, usage, served models and GitHub ids
+  - [ ] page size is clamped
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
+- **Evidence:** none (shown by tests)
+- **Environment:** none
+- **Out of scope:** storage (T14, T15)
+
+## T14 — Open the database and store settings and repositories
+
+- **Goal:** the SQLite schema, the transaction port and the settings and repository stores.
+- **Requirements:** R9
+- **Diagram steps:** none
+- **Skill:** none
+- **Files:** `core/migrations/`, `core/build.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/{mod,repositories,settings}.rs`, `core/tests/`
+- **Done when:**
+  - [ ] a database with an unknown newer migration still opens
+  - [ ] settings, repository pattern, auto-post and feedback mark are stored
+  - [ ] the schema holds settings, repositories, reviews and findings, including the pull request title and the diff side of a finding
+  - [ ] the repository list is paginated
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
+- **Evidence:** none (shown by tests)
+- **Environment:** none
+- **Out of scope:** review and finding stores (T15), lesson tables (T10)
+
+## T15 — Store reviews and findings
+
+- **Goal:** the store that keeps one review per head.
 - **Requirements:** R9, R15, R19
 - **Diagram steps:** D2.2–D2.3
 - **Skill:** none
-- **Files:** `core/migrations/`, `core/src/domain/{repository,review,finding,pagination}.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
+- **Files:** `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/{reviews,findings,mod}.rs`, `core/tests/`
 - **Done when:**
   - [ ] a second insert for the same repository, number and head changes nothing
   - [ ] two claimers never get the same queued review
-  - [ ] review state changes are methods that reject illegal transitions
-  - [ ] lists are paginated
-  - [ ] settings, repository pattern, auto-post, feedback mark, attempts, GitHub ids and the model that served each review are stored
-  - [ ] queued is reached again only from running (restart, retry) or from failed (Review now)
-  - [ ] a database with an unknown newer migration still opens
-  - [ ] findings keep a severity and confirmed or rejected with a reason, and a review keeps its coverage record
+  - [ ] attempts, GitHub ids, served model and coverage are stored and read back
+  - [ ] review and finding lists are paginated
 - **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
-- **Evidence:** none (storage only, shown by tests)
+- **Evidence:** none (shown by tests)
 - **Environment:** none
 - **Out of scope:** lesson tables (T10)
 
@@ -292,3 +327,5 @@ flowchart LR
 
 Changes after approval. Splitting a task or adding a fix task is recorded here; a change to a
 requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
+
+- 2026-12-21: T2 split into T2, T14 and T15 because it did not fit one PR. No requirement or diagram changed. T14 also stores the pull request title and the diff side of a finding.
