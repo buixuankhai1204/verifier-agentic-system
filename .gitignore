@@ -9,3 +9,4 @@ __pycache__/
 .claude/settings.local.json
 ui/test-results/
 ui/playwright-report/
+src-tauri/gen/
