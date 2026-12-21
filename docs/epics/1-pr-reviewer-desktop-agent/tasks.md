@@ -234,7 +234,7 @@ flowchart LR
 - **Requirements:** R6, R7, R8, R9, R10, R19
 - **Diagram steps:** D4.1–D4.8
 - **Skill:** none
-- **Files:** `core/src/usecase/post_review.rs`, `core/src/usecase/reviews.rs`, `src-tauri/src/commands/reviews.rs`, `src-tauri/src/lib.rs`, `ui/src/App.tsx`, `ui/src/reviews/`, `ui/e2e/`
+- **Files:** `core/src/usecase/post_review.rs`, `core/src/usecase/reviews.rs`, `src-tauri/src/commands/reviews.rs`, `src-tauri/src/lib.rs`, `ui/src/App.tsx`, `ui/src/reviews/`, `ui/e2e/`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
 - **Done when:**
   - [ ] comments can be edited or removed before posting, and nothing posts without the command when auto-post is off
   - [ ] two quick clicks, or a retry after a lost response, leave one review on GitHub
@@ -255,7 +255,7 @@ flowchart LR
 - **Requirements:** R12, R13
 - **Diagram steps:** D5.1–D5.10, D2.8
 - **Skill:** none
-- **Files:** `core/migrations/`, `core/src/domain/lesson.rs`, `core/src/platform/port/lesson_store.rs`, `core/src/adapter/sqlite/lessons.rs`, `core/src/usecase/learn.rs`, `core/src/usecase/lessons.rs`, `core/src/usecase/run_review.rs`
+- **Files:** `core/migrations/`, `core/src/domain/lesson.rs`, `core/src/platform/port/lesson_store.rs`, `core/src/adapter/sqlite/lessons.rs`, `core/src/usecase/learn.rs`, `core/src/usecase/lessons.rs`, `core/src/usecase/run_review.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
 - **Done when:**
   - [ ] feedback from accounts without write access and the app's own comments teach nothing
   - [ ] each lesson links its evidence, and the same feedback read twice proposes nothing new
@@ -273,7 +273,7 @@ flowchart LR
 - **Requirements:** R2, R8, R9, R11, R12, R15
 - **Diagram steps:** D2.1–D2.3, D3.1, D3.6, D3.9–D3.10, D5.1, D5.4
 - **Skill:** none
-- **Files:** `core/src/usecase/scan.rs`, `src-tauri/src/commands/scanner.rs`, `src-tauri/src/lib.rs`, `ui/src/reviews/`, `ui/e2e/`
+- **Files:** `core/src/usecase/scan.rs`, `src-tauri/src/commands/scanner.rs`, `src-tauri/src/lib.rs`, `ui/src/reviews/`, `ui/e2e/`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/`
 - **Done when:**
   - [ ] overlapping ticks and a restart never review one head twice
   - [ ] `running` returns to `queued` and `posting` to `draft` at start
@@ -330,3 +330,4 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 
 - 2026-12-21: T2 split into T2, T14 and T15 because it did not fit one PR. No requirement or diagram changed. T14 also stores the pull request title and the diff side of a finding.
 - 2026-12-21: T6 no longer cites D2.11, D3.2 or D3.3: they are GitHub and git calls outside its files, and T7 already cites all three. No requirement or diagram changed.
+- 2026-12-21: T8, T9 and T10 also list the store port and SQLite adapter, because the store has no finding edit or removal and no lookup of reviews by status. No requirement or diagram changed.
