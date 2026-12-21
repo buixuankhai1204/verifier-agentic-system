@@ -2,12 +2,12 @@
 id: 1-pr-reviewer-desktop-agent
 title: Desktop PR reviewer agent
 issue: 1
-status: in-review
+status: running
 merge_policy: auto
 services: [pr-reviewer]
-approved_by:
-approved_at:
-approved_spec_sha:
+approved_by: buixuankhai1204
+approved_at: 2026-12-21T12:32:31Z
+approved_spec_sha: 4ef07f4d02b6e08835bbf1b057e411174d4fdd22
 ---
 
 # Desktop PR reviewer agent
