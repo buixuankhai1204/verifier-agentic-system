@@ -235,7 +235,7 @@ mod tests {
                 ..Coverage::default()
             },
             usage: spent(10, 5),
-            served_models: vec!["claude-opus-5-5".to_owned()],
+            served_models: vec!["claude-sonnet-5-5".to_owned()],
         }
     }
 

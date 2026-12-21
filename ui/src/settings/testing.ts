@@ -18,7 +18,7 @@ export const repository = (name: string) => ({
 
 export const defaults: Record<string, Handler> = {
   saved_tokens: () => ({ aiKey: false, githubToken: false }),
-  preferences: () => ({ model: 'claude-opus-5-5', tokenBudget: 1500000, dailyReviewLimit: 20 }),
+  preferences: () => ({ model: 'claude-sonnet-5-5', tokenBudget: 1500000, dailyReviewLimit: 20 }),
   list_repositories: () => ({ items: [], total: 0, page: 1, perPage: 20 }),
 };
 

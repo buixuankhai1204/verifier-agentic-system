@@ -111,7 +111,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            model: "claude-opus-5-5".to_owned(),
+            model: "claude-sonnet-5-5".to_owned(),
             token_budget: 1_500_000,
             daily_review_limit: 20,
         }
@@ -121,6 +121,11 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_untouched_installation_reviews_with_sonnet() {
+        assert_eq!(Settings::default().model, "claude-sonnet-5-5");
+    }
 
     #[test]
     fn owners_and_names_that_could_leave_their_path_are_refused() {

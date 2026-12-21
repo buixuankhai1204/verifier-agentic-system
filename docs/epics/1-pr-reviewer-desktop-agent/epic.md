@@ -60,7 +60,7 @@ A Rust and Tauri desktop app, holding the user's own AI and GitHub tokens, watch
 
 Defaults taken without asking. The reviewer can overturn any of them.
 
-- A1: "Token AI provider" means an Anthropic API key, with model `claude-opus-5-5` changeable in settings. Another provider needs a second adapter.
+- A1: "Token AI provider" means an Anthropic API key, with model `claude-sonnet-5-5` changeable in settings. Another provider needs a second adapter.
 - A2: The app lives at the root of its own repository.
 - A3: "Comment like a human" means like a senior engineer (R6), and is about tone and placement. The comment still says an AI wrote it, because it is posted under the user's GitHub account.
 - A4: Drafts need a click to post. Auto-post is a per-repository switch.

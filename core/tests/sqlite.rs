@@ -417,7 +417,7 @@ async fn a_review_keeps_its_attempts_draft_and_github_ids_across_a_reopen() {
                 input_tokens: 10,
                 output_tokens: 5,
             },
-            served_models: vec!["claude-opus-5-5".to_owned()],
+            served_models: vec!["claude-sonnet-5-5".to_owned()],
         })
         .unwrap();
     review.start_posting().unwrap();
