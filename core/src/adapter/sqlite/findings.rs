@@ -1,0 +1,187 @@
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Row, SqliteConnection};
+use uuid::Uuid;
+
+use super::integer;
+use crate::domain::finding::{DiffSide, Finding, Location, Placement, Severity, Verdict};
+use crate::domain::pagination::{Page, PageRequest};
+use crate::platform::port::store::StoreError;
+
+pub(super) async fn insert(
+    connection: &mut SqliteConnection,
+    findings: &[Finding],
+) -> Result<(), StoreError> {
+    for finding in findings {
+        let (verdict, rejection_reason) = match &finding.verdict {
+            Verdict::Confirmed => ("confirmed", None),
+            Verdict::Rejected { reason } => ("rejected", Some(reason.as_str())),
+        };
+        let location = finding.location.as_ref();
+        sqlx::query(
+            "INSERT INTO findings (id, review_id, severity, verdict, rejection_reason, path, \
+             line, side, placement, scenario, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(finding.id)
+        .bind(finding.review_id)
+        .bind(severity_name(finding.severity))
+        .bind(verdict)
+        .bind(rejection_reason)
+        .bind(location.map(|found| found.path.as_str()))
+        .bind(location.map(|found| found.line))
+        .bind(location.map(|found| side_name(found.side)))
+        .bind(placement_name(finding.placement))
+        .bind(finding.scenario.as_deref())
+        .bind(finding.body.as_str())
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn list(
+    connection: &mut SqliteConnection,
+    review_id: Uuid,
+    page: PageRequest,
+) -> Result<Page<Finding>, StoreError> {
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM findings WHERE review_id = ?")
+        .bind(review_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    let items =
+        sqlx::query("SELECT * FROM findings WHERE review_id = ? ORDER BY rowid LIMIT ? OFFSET ?")
+            .bind(review_id)
+            .bind(i64::from(page.per_page()))
+            .bind(integer::<_, i64>(page.offset())?)
+            .fetch_all(connection)
+            .await?
+            .iter()
+            .map(read)
+            .collect::<Result<_, _>>()?;
+    Ok(Page {
+        items,
+        total: integer(total)?,
+        request: page,
+    })
+}
+
+pub(super) async fn find(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Option<Finding>, StoreError> {
+    sqlx::query("SELECT * FROM findings WHERE id = ?")
+        .bind(id)
+        .fetch_optional(connection)
+        .await?
+        .as_ref()
+        .map(read)
+        .transpose()
+}
+
+pub(super) async fn update_body(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    body: &str,
+) -> Result<(), StoreError> {
+    let updated = sqlx::query("UPDATE findings SET body = ? WHERE id = ?")
+        .bind(body)
+        .bind(id)
+        .execute(connection)
+        .await?;
+    changed(updated.rows_affected())
+}
+
+pub(super) async fn delete(connection: &mut SqliteConnection, id: Uuid) -> Result<(), StoreError> {
+    let deleted = sqlx::query("DELETE FROM findings WHERE id = ?")
+        .bind(id)
+        .execute(connection)
+        .await?;
+    changed(deleted.rows_affected())
+}
+
+fn changed(rows: u64) -> Result<(), StoreError> {
+    if rows == 0 {
+        return Err(StoreError::NotFound);
+    }
+    Ok(())
+}
+
+fn read(row: &SqliteRow) -> Result<Finding, StoreError> {
+    let verdict = match row.try_get("verdict")? {
+        "confirmed" => Verdict::Confirmed,
+        "rejected" => Verdict::Rejected {
+            reason: row.try_get("rejection_reason")?,
+        },
+        other => return Err(unknown("verdict", other)),
+    };
+    let location = match row.try_get::<Option<String>, _>("path")? {
+        Some(path) => Some(Location {
+            path,
+            line: row.try_get("line")?,
+            side: side(row.try_get("side")?)?,
+        }),
+        None => None,
+    };
+    Ok(Finding {
+        id: row.try_get("id")?,
+        review_id: row.try_get("review_id")?,
+        severity: severity(row.try_get("severity")?)?,
+        verdict,
+        location,
+        placement: placement(row.try_get("placement")?)?,
+        scenario: row.try_get("scenario")?,
+        body: row.try_get("body")?,
+    })
+}
+
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Blocker => "blocker",
+        Severity::ShouldFix => "should_fix",
+        Severity::Nit => "nit",
+        Severity::Question => "question",
+    }
+}
+
+fn severity(name: &str) -> Result<Severity, StoreError> {
+    match name {
+        "blocker" => Ok(Severity::Blocker),
+        "should_fix" => Ok(Severity::ShouldFix),
+        "nit" => Ok(Severity::Nit),
+        "question" => Ok(Severity::Question),
+        other => Err(unknown("severity", other)),
+    }
+}
+
+fn side_name(side: DiffSide) -> &'static str {
+    match side {
+        DiffSide::Left => "left",
+        DiffSide::Right => "right",
+    }
+}
+
+fn side(name: &str) -> Result<DiffSide, StoreError> {
+    match name {
+        "left" => Ok(DiffSide::Left),
+        "right" => Ok(DiffSide::Right),
+        other => Err(unknown("diff side", other)),
+    }
+}
+
+fn placement_name(placement: Placement) -> &'static str {
+    match placement {
+        Placement::Line => "line",
+        Placement::Summary => "summary",
+    }
+}
+
+fn placement(name: &str) -> Result<Placement, StoreError> {
+    match name {
+        "line" => Ok(Placement::Line),
+        "summary" => Ok(Placement::Summary),
+        other => Err(unknown("placement", other)),
+    }
+}
+
+fn unknown(column: &str, value: &str) -> StoreError {
+    StoreError::Failed(format!("unknown {column} {value}"))
+}

@@ -1,0 +1,578 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::finding::{
+    DiffSide, Finding, Location, Placement, Severity, Verdict,
+};
+use pr_reviewer_core::domain::pagination::PageRequest;
+use pr_reviewer_core::domain::repository::{Repository, Settings};
+use pr_reviewer_core::domain::review::{
+    Coverage, DraftContent, GithubIds, NewReview, Review, ReviewStatus, TokenUsage,
+};
+use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, SqliteConnection};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+struct Database {
+    directory: TempDir,
+}
+
+impl Database {
+    fn new() -> Self {
+        Self {
+            directory: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.path().join("reviewer.db")
+    }
+
+    async fn open(&self) -> SqliteStore {
+        SqliteStore::open(&self.path()).await.unwrap()
+    }
+}
+
+async fn raw(path: &Path) -> SqliteConnection {
+    SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
+        .await
+        .unwrap()
+}
+
+fn repository(owner: &str, name: &str) -> Repository {
+    Repository::watch(Uuid::new_v4(), owner.to_owned(), name.to_owned())
+}
+
+async fn insert(store: &SqliteStore, repository: &Repository) -> Result<(), StoreError> {
+    let mut tx = store.begin().await?;
+    store.insert_repository(tx.as_mut(), repository).await?;
+    tx.commit().await
+}
+
+async fn find(store: &SqliteStore, id: Uuid) -> Option<Repository> {
+    let mut tx = store.begin().await.unwrap();
+    store.repository(tx.as_mut(), id).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_database_with_an_unknown_newer_migration_still_opens_with_its_data() {
+    let database = Database::new();
+    let watched = repository("octo", "app");
+    insert(&database.open().await, &watched).await.unwrap();
+    let mut newer = raw(&database.path()).await;
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations \
+         (version, description, success, checksum, execution_time) \
+         VALUES (99990101000000, 'from a newer app', TRUE, x'00', 0)",
+    )
+    .execute(&mut newer)
+    .await
+    .unwrap();
+    newer.close().await.unwrap();
+
+    let store = database.open().await;
+
+    assert_eq!(find(&store, watched.id).await, Some(watched));
+}
+
+#[tokio::test]
+async fn settings_are_the_defaults_until_saved_and_then_survive_a_reopen() {
+    let database = Database::new();
+    let store = database.open().await;
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        store.settings(tx.as_mut()).await.unwrap(),
+        Settings::default()
+    );
+    for model in ["first", "second"] {
+        let settings = Settings {
+            model: model.to_owned(),
+            token_budget: 7,
+            daily_review_limit: 3,
+        };
+        store.save_settings(tx.as_mut(), &settings).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let reopened = database.open().await;
+    let mut tx = reopened.begin().await.unwrap();
+
+    assert_eq!(
+        reopened.settings(tx.as_mut()).await.unwrap(),
+        Settings {
+            model: "second".to_owned(),
+            token_budget: 7,
+            daily_review_limit: 3,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_token_budget_too_large_to_store_is_refused() {
+    let database = Database::new();
+    let store = database.open().await;
+    let mut tx = store.begin().await.unwrap();
+    let settings = Settings {
+        token_budget: u64::MAX,
+        ..Settings::default()
+    };
+
+    let saved = store.save_settings(tx.as_mut(), &settings).await;
+
+    assert!(matches!(saved, Err(StoreError::Failed(_))));
+}
+
+#[tokio::test]
+async fn a_repository_keeps_its_pattern_auto_post_and_feedback_mark() {
+    let database = Database::new();
+    let store = database.open().await;
+    let mut watched = repository("octo", "app");
+    insert(&store, &watched).await.unwrap();
+    assert_eq!(find(&store, watched.id).await, Some(watched.clone()));
+    watched.branch_pattern = "feature/*".to_owned();
+    watched.auto_post = true;
+    watched.feedback_mark = Some(Utc.with_ymd_and_hms(2026, 12, 21, 8, 30, 0).unwrap());
+
+    let mut tx = store.begin().await.unwrap();
+    store
+        .update_repository(tx.as_mut(), &watched)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(find(&store, watched.id).await, Some(watched));
+}
+
+#[tokio::test]
+async fn watching_the_same_repository_twice_in_any_case_is_a_conflict() {
+    let database = Database::new();
+    let store = database.open().await;
+    insert(&store, &repository("octo", "app")).await.unwrap();
+
+    let again = insert(&store, &repository("Octo", "APP")).await;
+
+    assert_eq!(again, Err(StoreError::Conflict));
+}
+
+#[tokio::test]
+async fn updating_a_repository_that_is_not_watched_is_refused() {
+    let database = Database::new();
+    let store = database.open().await;
+    let mut tx = store.begin().await.unwrap();
+
+    let updated = store
+        .update_repository(tx.as_mut(), &repository("octo", "app"))
+        .await;
+
+    assert_eq!(updated, Err(StoreError::NotFound));
+}
+
+#[tokio::test]
+async fn a_transaction_dropped_without_commit_changes_nothing() {
+    let database = Database::new();
+    let store = database.open().await;
+    let watched = repository("octo", "app");
+    let mut tx = store.begin().await.unwrap();
+    store
+        .insert_repository(tx.as_mut(), &watched)
+        .await
+        .unwrap();
+    drop(tx);
+
+    assert_eq!(find(&store, watched.id).await, None);
+}
+
+#[tokio::test]
+async fn a_second_writer_waits_for_the_first_and_reads_what_it_wrote() {
+    let database = Database::new();
+    let store = database.open().await;
+    let mut first = store.begin().await.unwrap();
+    let mut settings = store.settings(first.as_mut()).await.unwrap();
+    let other = store.clone();
+    let second = tokio::spawn(async move {
+        let mut tx = other.begin().await?;
+        let mut settings = other.settings(tx.as_mut()).await?;
+        settings.daily_review_limit += 1;
+        other.save_settings(tx.as_mut(), &settings).await?;
+        tx.commit().await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    settings.daily_review_limit += 1;
+    store
+        .save_settings(first.as_mut(), &settings)
+        .await
+        .unwrap();
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    let saved = store.settings(tx.as_mut()).await.unwrap();
+
+    assert_eq!(
+        saved.daily_review_limit,
+        Settings::default().daily_review_limit + 2
+    );
+}
+
+#[tokio::test]
+async fn the_repository_list_is_paginated_in_name_order() {
+    let database = Database::new();
+    let store = database.open().await;
+    for name in ["c", "a", "B"] {
+        insert(&store, &repository("octo", name)).await.unwrap();
+    }
+    let mut tx = store.begin().await.unwrap();
+
+    let mut pages = Vec::new();
+    for number in 1..=3 {
+        let page = store
+            .repositories(tx.as_mut(), PageRequest::new(number, 2))
+            .await
+            .unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.request, PageRequest::new(number, 2));
+        pages.push(
+            page.items
+                .into_iter()
+                .map(|found| found.name)
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    assert_eq!(pages, [vec!["a", "B"], vec!["c"], vec![]]);
+}
+
+#[tokio::test]
+async fn the_schema_holds_one_review_per_head_with_its_title_and_findings_with_their_side() {
+    let database = Database::new();
+    let store = database.open().await;
+    let watched = repository("octo", "app");
+    insert(&store, &watched).await.unwrap();
+    let mut connection = raw(&database.path()).await;
+    let review = "INSERT INTO reviews (id, repository_id, number, title, head_sha, created_at, \
+                  status, attempts, summary, coverage, input_tokens, output_tokens, \
+                  served_models) \
+                  VALUES (?, ?, 1, 'title', 'abc', '2026-12-21T00:00:00Z', 'queued', 0, '', \
+                  '{}', 0, 0, '[]')";
+    let review_id = Uuid::new_v4();
+    sqlx::query(review)
+        .bind(review_id)
+        .bind(watched.id)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    let same_head = sqlx::query(review)
+        .bind(Uuid::new_v4())
+        .bind(watched.id)
+        .execute(&mut connection)
+        .await;
+    let unknown_repository = sqlx::query(review)
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .execute(&mut connection)
+        .await;
+    let finding = sqlx::query(
+        "INSERT INTO findings (id, review_id, severity, verdict, path, line, side, placement, \
+         body) VALUES (?, ?, 'nit', 'confirmed', 'a.rs', 1, 'left', 'line', 'body')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(review_id)
+    .execute(&mut connection)
+    .await;
+
+    assert!(same_head.is_err());
+    assert!(unknown_repository.is_err());
+    assert!(finding.is_ok(), "{finding:?}");
+}
+
+async fn watched(store: &SqliteStore) -> Repository {
+    let watched = repository("octo", "app");
+    insert(store, &watched).await.unwrap();
+    watched
+}
+
+fn at(millis: i64) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap() + TimeDelta::milliseconds(millis)
+}
+
+fn queued(repository: &Repository, number: u64, created_at: DateTime<Utc>) -> NewReview {
+    NewReview {
+        id: Uuid::new_v4(),
+        repository_id: repository.id,
+        number,
+        title: "Add retries".to_owned(),
+        head_sha: "abc123".to_owned(),
+        created_at,
+    }
+}
+
+async fn add(store: &SqliteStore, review: &NewReview) -> bool {
+    let mut tx = store.begin().await.unwrap();
+    let added = store.insert_review(tx.as_mut(), review).await.unwrap();
+    tx.commit().await.unwrap();
+    added
+}
+
+async fn claim(store: &SqliteStore) -> Option<Review> {
+    let mut tx = store.begin().await.unwrap();
+    let claimed = store.claim_queued_review(tx.as_mut(), &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    claimed
+}
+
+async fn stored(store: &SqliteStore, id: Uuid) -> Option<Review> {
+    let mut tx = store.begin().await.unwrap();
+    store.review(tx.as_mut(), id).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_second_insert_for_the_same_head_changes_nothing() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let first = queued(&repository, 7, at(0));
+    assert!(add(&store, &first).await);
+    let mut expected = Review::queued(first);
+    expected.start().unwrap();
+    let running = claim(&store).await.unwrap();
+
+    let added = add(&store, &queued(&repository, 7, at(1))).await;
+
+    assert!(!added);
+    let mut tx = store.begin().await.unwrap();
+    let all = store
+        .reviews(tx.as_mut(), PageRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(running, expected);
+    assert_eq!(all.items, [expected]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_claimers_get_different_reviews_oldest_first() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let newer = queued(&repository, 2, at(500));
+    let older = queued(&repository, 1, at(0));
+    add(&store, &newer).await;
+    add(&store, &older).await;
+    let mut first = store.begin().await.unwrap();
+    let first_claim = store
+        .claim_queued_review(first.as_mut(), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    let other = store.clone();
+    let second = tokio::spawn(async move { claim(&other).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    first.commit().await.unwrap();
+
+    let second_claim = second.await.unwrap().unwrap();
+
+    assert_eq!(first_claim.state().id, older.id);
+    assert_eq!(second_claim.state().id, newer.id);
+    assert_eq!(second_claim.state().status, ReviewStatus::Running);
+    assert_eq!(claim(&store).await, None);
+}
+
+#[tokio::test]
+async fn a_review_keeps_its_attempts_draft_and_github_ids_across_a_reopen() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    add(&store, &queued(&repository, 7, at(0))).await;
+    let mut review = claim(&store).await.unwrap();
+    review
+        .retry_later(
+            "overloaded".to_owned(),
+            TokenUsage {
+                input_tokens: 2,
+                output_tokens: 1,
+            },
+        )
+        .unwrap();
+    let retried = review.clone();
+    let mut tx = store.begin().await.unwrap();
+    store.update_review(tx.as_mut(), &review).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(stored(&store, review.state().id).await, Some(retried));
+    review.start().unwrap();
+    review
+        .complete(DraftContent {
+            summary: "One blocker".to_owned(),
+            coverage: Coverage {
+                files_read: vec!["read".to_owned()],
+                files_skipped: vec!["skipped".to_owned()],
+                related_skipped: vec!["related".to_owned()],
+                checks_applied: vec!["check".to_owned()],
+                notes: vec!["note".to_owned()],
+            },
+            usage: TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+            },
+            served_models: vec!["claude-sonnet-5-5".to_owned()],
+        })
+        .unwrap();
+    review.start_posting().unwrap();
+    review
+        .mark_posted(GithubIds {
+            review_id: 11,
+            comment_ids: vec![12, 13],
+        })
+        .unwrap();
+    let mut tx = store.begin().await.unwrap();
+    store.update_review(tx.as_mut(), &review).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let reopened = database.open().await;
+
+    assert_eq!(stored(&reopened, review.state().id).await, Some(review));
+}
+
+#[tokio::test]
+async fn updating_a_review_that_was_never_stored_is_refused() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let mut tx = store.begin().await.unwrap();
+
+    let updated = store
+        .update_review(tx.as_mut(), &Review::queued(queued(&repository, 7, at(0))))
+        .await;
+
+    assert_eq!(updated, Err(StoreError::NotFound));
+}
+
+#[tokio::test]
+async fn reviews_are_counted_per_repository_from_an_instant_on() {
+    let database = Database::new();
+    let store = database.open().await;
+    let counted = watched(&store).await;
+    let other = repository("octo", "other");
+    insert(&store, &other).await.unwrap();
+    for (number, millis) in [(1, -1), (2, 0), (3, 500)] {
+        add(&store, &queued(&counted, number, at(millis))).await;
+    }
+    add(&store, &queued(&other, 1, at(500))).await;
+    let mut tx = store.begin().await.unwrap();
+
+    let count = store
+        .reviews_created_since(tx.as_mut(), counted.id, at(0))
+        .await;
+
+    assert_eq!(count, Ok(2));
+}
+
+#[tokio::test]
+async fn the_review_list_is_paginated_newest_first() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    for (number, millis) in [(2, 500), (1, 0), (3, 1000)] {
+        add(&store, &queued(&repository, number, at(millis))).await;
+    }
+    let mut tx = store.begin().await.unwrap();
+
+    let mut pages = Vec::new();
+    for number in 1..=2 {
+        let page = store
+            .reviews(tx.as_mut(), PageRequest::new(number, 2))
+            .await
+            .unwrap();
+        assert_eq!(page.total, 3);
+        pages.push(
+            page.items
+                .iter()
+                .map(|review| review.state().number)
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    assert_eq!(pages, [vec![3, 2], vec![1]]);
+}
+
+#[tokio::test]
+async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let review = queued(&repository, 1, at(0));
+    let other = queued(&repository, 2, at(0));
+    add(&store, &review).await;
+    add(&store, &other).await;
+    let anchored = Finding {
+        id: Uuid::new_v4(),
+        review_id: review.id,
+        severity: Severity::Blocker,
+        verdict: Verdict::Confirmed,
+        location: Some(Location {
+            path: "src/lib.rs".to_owned(),
+            line: 3,
+            side: DiffSide::Left,
+        }),
+        placement: Placement::Line,
+        scenario: Some("empty input".to_owned()),
+        body: "This panics.".to_owned(),
+    };
+    let findings = [
+        anchored.clone(),
+        Finding {
+            id: Uuid::new_v4(),
+            severity: Severity::ShouldFix,
+            verdict: Verdict::Rejected {
+                reason: "guarded by the caller".to_owned(),
+            },
+            location: None,
+            placement: Placement::Summary,
+            scenario: None,
+            ..anchored.clone()
+        },
+        Finding {
+            id: Uuid::new_v4(),
+            severity: Severity::Nit,
+            location: Some(Location {
+                path: "src/main.rs".to_owned(),
+                line: 9,
+                side: DiffSide::Right,
+            }),
+            ..anchored.clone()
+        },
+        Finding {
+            id: Uuid::new_v4(),
+            severity: Severity::Question,
+            ..anchored.clone()
+        },
+    ];
+    let elsewhere = Finding {
+        id: Uuid::new_v4(),
+        review_id: other.id,
+        ..anchored
+    };
+    let mut tx = store.begin().await.unwrap();
+    store.insert_findings(tx.as_mut(), &findings).await.unwrap();
+    store
+        .insert_findings(tx.as_mut(), &[elsewhere])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+
+    let mut read = Vec::new();
+    for number in 1..=2 {
+        let page = store
+            .findings(tx.as_mut(), review.id, PageRequest::new(number, 3))
+            .await
+            .unwrap();
+        assert_eq!(page.total, 4);
+        read.extend(page.items);
+    }
+
+    assert_eq!(read, findings);
+}

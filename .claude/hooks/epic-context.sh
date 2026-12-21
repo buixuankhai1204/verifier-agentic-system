@@ -16,6 +16,7 @@ Keep in the summary: the epic ids, decisions the user made in this session (with
 waiting on the user, and the one next step. Drop agent reports, command output, diffs, PR bodies and
 logs: every one of them can be read again. End the summary with: run
 "python3 scripts/epic-state.py <id>" before doing anything else.
+Also keep this: the context has been compacted, so hand the run to a new session (epic-run §3).
 EOF
     ;;
   SessionStart)

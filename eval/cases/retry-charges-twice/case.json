@@ -1,0 +1,14 @@
+{
+  "title": "Retry a payment that times out",
+  "description": "The gateway is slow at times, so a charge is now attempted up to three times.",
+  "lens": "failure, retry and idempotency",
+  "planted": [
+    {
+      "path": "pay/charge.py",
+      "lines": [
+        2,
+        7
+      ]
+    }
+  ]
+}

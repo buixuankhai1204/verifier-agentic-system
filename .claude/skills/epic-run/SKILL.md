@@ -39,8 +39,7 @@ run `python3 scripts/epic-state.py <id>` before anything else.
 - While a PR's reports are still coming in, answer each in one line and run nothing; act once, when
   the last one is in.
 - Never read a whole diff, log or PR body you only need to check; use `--stat`, `grep`, `tail`.
-- After a wave merges, keep the state in one short scratch file and tell the user once that
-  `/compact` is safe here.
+- After a wave merges, keep the state in one short scratch file.
 
 ## 0. Preconditions
 
@@ -132,10 +131,22 @@ turns and cost about as much per task.
 Roles other than the implementer keep the model in their definition, except: in a hard task, pass
 `model: "sonnet"`, `effort: "low"` to `security-reviewer` and `concurrency-reviewer`.
 
-When you have merged six or more PRs in this session, start no new task: let the running ones
-finish, merge what is ready, then tell the user once to continue in a fresh session with
-`/epic-run <id>`. GitHub holds the state (see Resume), so nothing is lost and the new session
-starts with an empty history.
+Hand-off is driven by context compaction, not by a count of merges. Once this session's context has
+been compacted, start no new task: let the running ones finish, merge what is ready, then hand the
+run to a new session yourself. Never ask the user to type anything for this. Call
+`mcp__ccd_session__start_session` (`initiation: "user_asked"`, the user's standing instruction;
+`context: "fresh"`) with this brief:
+
+```text
+Resume epic <id> as its orchestrator. This is a resume, not an approval: continue only if
+epic.md on origin/epic/<id> has status running or integrating, otherwise stop and say so.
+Read the procedure with `git show origin/epic/<id>:.claude/skills/epic-run/SKILL.md`, skip §1,
+and follow Resume. Decisions so far are in the tasks.md Change log and on the PRs.
+```
+
+Once it has started, this session starts and merges nothing more. If the app has no such tool or
+refuses the call, do not stop and do not work around it: keep running the epic here and let
+auto-compaction keep the context small (`docs/context-management.md`).
 
 When an implementer returns:
 

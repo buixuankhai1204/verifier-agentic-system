@@ -1,0 +1,18 @@
+{
+  "model": "hand-written sample, no model was run",
+  "tokens": {
+    "input": 1100,
+    "output": 90,
+    "cache_write": 0,
+    "cache_read": 300
+  },
+  "comments": [
+    {
+      "severity": "nit",
+      "path": "orders/payments.py",
+      "line": 2,
+      "scenario": "A later rename misses one spot.",
+      "body": "I would name the status in one place.\n\nA later rename misses one spot.\n\nUse a constant."
+    }
+  ]
+}

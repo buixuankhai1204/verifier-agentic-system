@@ -1,0 +1,10 @@
+{
+  "model": "hand-written sample, no model was run",
+  "tokens": {
+    "input": 700,
+    "output": 40,
+    "cache_write": 0,
+    "cache_read": 0
+  },
+  "comments": []
+}

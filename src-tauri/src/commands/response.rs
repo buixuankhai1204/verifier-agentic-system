@@ -1,0 +1,375 @@
+use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
+use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
+use pr_reviewer_core::domain::pagination::Page;
+use pr_reviewer_core::domain::repository::{Repository, Settings};
+use pr_reviewer_core::domain::review::{Review, ReviewStatus};
+use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
+use pr_reviewer_core::usecase::settings::SavedTokens;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTokensResponse {
+    ai_key: bool,
+    github_token: bool,
+}
+
+impl From<SavedTokens> for SavedTokensResponse {
+    fn from(saved: SavedTokens) -> Self {
+        Self {
+            ai_key: saved.ai_key,
+            github_token: saved.github_token,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferencesResponse {
+    model: String,
+    token_budget: u64,
+    daily_review_limit: u32,
+}
+
+impl From<Settings> for PreferencesResponse {
+    fn from(settings: Settings) -> Self {
+        Self {
+            model: settings.model,
+            token_budget: settings.token_budget,
+            daily_review_limit: settings.daily_review_limit,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryResponse {
+    id: Uuid,
+    owner: String,
+    name: String,
+    branch_pattern: String,
+    auto_post: bool,
+}
+
+impl From<Repository> for RepositoryResponse {
+    fn from(repository: Repository) -> Self {
+        Self {
+            id: repository.id,
+            owner: repository.owner,
+            name: repository.name,
+            branch_pattern: repository.branch_pattern,
+            auto_post: repository.auto_post,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusResponse {
+    Queued,
+    Running,
+    Draft,
+    Posting,
+    Posted,
+    Stale,
+    Failed,
+}
+
+impl From<ReviewStatus> for StatusResponse {
+    fn from(status: ReviewStatus) -> Self {
+        match status {
+            ReviewStatus::Queued => Self::Queued,
+            ReviewStatus::Running => Self::Running,
+            ReviewStatus::Draft => Self::Draft,
+            ReviewStatus::Posting => Self::Posting,
+            ReviewStatus::Posted => Self::Posted,
+            ReviewStatus::Stale => Self::Stale,
+            ReviewStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewResponse {
+    id: Uuid,
+    repository_id: Uuid,
+    number: u64,
+    title: String,
+    head_sha: String,
+    created_at: String,
+    status: StatusResponse,
+    reason: Option<String>,
+    summary: String,
+    files_read: Vec<String>,
+    files_skipped: Vec<String>,
+    related_skipped: Vec<String>,
+    checks_applied: Vec<String>,
+    notes: Vec<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    served_models: Vec<String>,
+}
+
+impl From<Review> for ReviewResponse {
+    fn from(review: Review) -> Self {
+        let state = review.state().clone();
+        Self {
+            id: state.id,
+            repository_id: state.repository_id,
+            number: state.number,
+            title: state.title,
+            head_sha: state.head_sha,
+            created_at: state.created_at.to_rfc3339(),
+            status: state.status.into(),
+            reason: state.reason,
+            summary: state.summary,
+            files_read: state.coverage.files_read,
+            files_skipped: state.coverage.files_skipped,
+            related_skipped: state.coverage.related_skipped,
+            checks_applied: state.coverage.checks_applied,
+            notes: state.coverage.notes,
+            input_tokens: state.usage.input_tokens,
+            output_tokens: state.usage.output_tokens,
+            served_models: state.served_models,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeverityResponse {
+    Blocker,
+    ShouldFix,
+    Nit,
+    Question,
+}
+
+impl From<Severity> for SeverityResponse {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Blocker => Self::Blocker,
+            Severity::ShouldFix => Self::ShouldFix,
+            Severity::Nit => Self::Nit,
+            Severity::Question => Self::Question,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SideResponse {
+    Left,
+    Right,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlacementResponse {
+    Line,
+    Summary,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindingResponse {
+    id: Uuid,
+    review_id: Uuid,
+    severity: SeverityResponse,
+    rejection_reason: Option<String>,
+    path: Option<String>,
+    line: Option<u32>,
+    side: Option<SideResponse>,
+    placement: PlacementResponse,
+    scenario: Option<String>,
+    body: String,
+}
+
+impl From<Finding> for FindingResponse {
+    fn from(finding: Finding) -> Self {
+        let (path, line, side) = match finding.location {
+            Some(location) => (
+                Some(location.path),
+                Some(location.line),
+                Some(match location.side {
+                    DiffSide::Left => SideResponse::Left,
+                    DiffSide::Right => SideResponse::Right,
+                }),
+            ),
+            None => (None, None, None),
+        };
+        Self {
+            id: finding.id,
+            review_id: finding.review_id,
+            severity: finding.severity.into(),
+            rejection_reason: match finding.verdict {
+                Verdict::Confirmed => None,
+                Verdict::Rejected { reason } => Some(reason),
+            },
+            path,
+            line,
+            side,
+            placement: match finding.placement {
+                Placement::Line => PlacementResponse::Line,
+                Placement::Summary => PlacementResponse::Summary,
+            },
+            scenario: finding.scenario,
+            body: finding.body,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatusResponse {
+    scanning: bool,
+    last_finished_at: Option<String>,
+    repositories: PageResponse<RepositoryScanResponse>,
+}
+
+impl From<ScanStatus> for ScanStatusResponse {
+    fn from(status: ScanStatus) -> Self {
+        Self {
+            scanning: status.scanning,
+            last_finished_at: status.last_finished_at.map(|at| at.to_rfc3339()),
+            repositories: status.repositories.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryScanResponse {
+    repository_id: Uuid,
+    daily_limit_reached: bool,
+    error: Option<String>,
+}
+
+impl From<RepositoryScan> for RepositoryScanResponse {
+    fn from(scan: RepositoryScan) -> Self {
+        Self {
+            repository_id: scan.repository_id,
+            daily_limit_reached: scan.daily_limit_reached,
+            error: scan.error,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageResponse<T> {
+    items: Vec<T>,
+    total: u64,
+    page: u32,
+    per_page: u32,
+}
+
+impl<T, U: From<T>> From<Page<T>> for PageResponse<U> {
+    fn from(page: Page<T>) -> Self {
+        Self {
+            items: page.items.into_iter().map(U::from).collect(),
+            total: page.total,
+            page: page.request.page(),
+            per_page: page.request.per_page(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LessonStatusResponse {
+    Proposed,
+    Accepted,
+    Retired,
+}
+
+impl From<LessonStatus> for LessonStatusResponse {
+    fn from(status: LessonStatus) -> Self {
+        match status {
+            LessonStatus::Proposed => Self::Proposed,
+            LessonStatus::Accepted => Self::Accepted,
+            LessonStatus::Retired => Self::Retired,
+        }
+    }
+}
+
+impl From<LessonStatusResponse> for LessonStatus {
+    fn from(status: LessonStatusResponse) -> Self {
+        match status {
+            LessonStatusResponse::Proposed => Self::Proposed,
+            LessonStatusResponse::Accepted => Self::Accepted,
+            LessonStatusResponse::Retired => Self::Retired,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvidenceSourceResponse {
+    File,
+    ReviewComment,
+    IssueComment,
+    Review,
+    Reaction,
+    Commit,
+}
+
+impl From<EvidenceSource> for EvidenceSourceResponse {
+    fn from(source: EvidenceSource) -> Self {
+        match source {
+            EvidenceSource::File => Self::File,
+            EvidenceSource::ReviewComment => Self::ReviewComment,
+            EvidenceSource::IssueComment => Self::IssueComment,
+            EvidenceSource::Review => Self::Review,
+            EvidenceSource::Reaction => Self::Reaction,
+            EvidenceSource::Commit => Self::Commit,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceResponse {
+    source: EvidenceSourceResponse,
+    reference: String,
+    author: Option<String>,
+    excerpt: String,
+}
+
+impl From<Evidence> for EvidenceResponse {
+    fn from(evidence: Evidence) -> Self {
+        Self {
+            source: evidence.source.into(),
+            reference: evidence.reference,
+            author: evidence.author,
+            excerpt: evidence.excerpt,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonResponse {
+    id: Uuid,
+    repository_id: Uuid,
+    status: LessonStatusResponse,
+    text: String,
+    path: Option<String>,
+    evidence: Vec<EvidenceResponse>,
+    created_at: String,
+}
+
+impl From<Lesson> for LessonResponse {
+    fn from(lesson: Lesson) -> Self {
+        Self {
+            id: lesson.id,
+            repository_id: lesson.repository_id,
+            status: lesson.status.into(),
+            text: lesson.text,
+            path: lesson.path,
+            evidence: lesson.evidence.into_iter().map(Into::into).collect(),
+            created_at: lesson.created_at.to_rfc3339(),
+        }
+    }
+}

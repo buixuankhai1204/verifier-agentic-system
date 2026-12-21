@@ -1,0 +1,14 @@
+{
+  "title": "Search invoices by customer name",
+  "description": "Adds the search box of the invoice list.",
+  "lens": "authorisation and injection",
+  "planted": [
+    {
+      "path": "billing/invoices.py",
+      "lines": [
+        5,
+        7
+      ]
+    }
+  ]
+}
