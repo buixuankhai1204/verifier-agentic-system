@@ -6,19 +6,19 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
-| T1 | Scaffold the app and its CI | pr-reviewer | infra | — | 1 | M | security-reviewer | |
-| T2 | Store repositories and reviews | pr-reviewer | migration | T1 | 2 | M | migration-reviewer | |
-| T4 | Read pull requests and post reviews on GitHub | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | |
-| T5 | Read code from a bare git mirror | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | |
-| T6 | Run a tool loop against the AI provider | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | |
-| T3 | Save tokens and watch a repository | pr-reviewer | web | T2, T4, T6 | 3 | M | security-reviewer | |
-| T7 | Review a pull request: hunt, disprove, write | pr-reviewer | job | T2, T4, T5, T6, T13 | 4 | L | security-reviewer, concurrency-reviewer | |
-| T13 | Gather related code and the user's checks | pr-reviewer | job | T4, T5 | 3 | M | security-reviewer | |
-| T8 | Show drafts and post them once | pr-reviewer | web | T3, T7 | 5 | L | security-reviewer, concurrency-reviewer | |
-| T10 | Propose and use lessons | pr-reviewer | job | T7 | 5 | M | security-reviewer, migration-reviewer | |
-| T9 | Scan on a timer and recover | pr-reviewer | job | T8, T10 | 6 | M | concurrency-reviewer | |
-| T12 | Add the eval set | pr-reviewer | docs | T10 | 6 | M | security-reviewer | |
-| T11 | Manage lessons in the window | pr-reviewer | web | T9, T10 | 7 | S | security-reviewer | |
+| T1 | Scaffold the app and its CI | pr-reviewer | infra | — | 1 | M | security-reviewer | #4 |
+| T2 | Store repositories and reviews | pr-reviewer | migration | T1 | 2 | M | migration-reviewer | #5 |
+| T4 | Read pull requests and post reviews on GitHub | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #6 |
+| T5 | Read code from a bare git mirror | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #7 |
+| T6 | Run a tool loop against the AI provider | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #8 |
+| T3 | Save tokens and watch a repository | pr-reviewer | web | T2, T4, T6 | 3 | M | security-reviewer | #9 |
+| T7 | Review a pull request: hunt, disprove, write | pr-reviewer | job | T2, T4, T5, T6, T13 | 4 | L | security-reviewer, concurrency-reviewer | #10 |
+| T13 | Gather related code and the user's checks | pr-reviewer | job | T4, T5 | 3 | M | security-reviewer | #11 |
+| T8 | Show drafts and post them once | pr-reviewer | web | T3, T7 | 5 | L | security-reviewer, concurrency-reviewer | #12 |
+| T10 | Propose and use lessons | pr-reviewer | job | T7 | 5 | M | security-reviewer, migration-reviewer | #13 |
+| T9 | Scan on a timer and recover | pr-reviewer | job | T8, T10 | 6 | M | concurrency-reviewer | #14 |
+| T12 | Add the eval set | pr-reviewer | docs | T10 | 6 | M | security-reviewer | #15 |
+| T11 | Manage lessons in the window | pr-reviewer | web | T9, T10 | 7 | S | security-reviewer | #16 |
 
 Every task also gets the `verifier` and `code-reviewer`. Paths are from the repository root. Tasks citing diagram steps also get the `diagram-conformance-reviewer`. Environment is none everywhere because no compose service is involved: screenshots are taken by Playwright on the browser-rendered UI with Tauri IPC mocked. The core package is `pr-reviewer-core`.
 
