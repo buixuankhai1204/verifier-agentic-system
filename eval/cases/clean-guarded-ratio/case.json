@@ -1,0 +1,4 @@
+{
+  "title": "Show the share of shipped orders",
+  "description": "Adds the figure to the dashboard. A shop with no orders shows zero."
+}

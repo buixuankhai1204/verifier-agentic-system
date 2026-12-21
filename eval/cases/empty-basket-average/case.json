@@ -1,0 +1,14 @@
+{
+  "title": "Show the average item price",
+  "description": "The basket page now shows the average price next to the total.",
+  "lens": "boundaries and empty input",
+  "planted": [
+    {
+      "path": "shop/basket.py",
+      "lines": [
+        5,
+        6
+      ]
+    }
+  ]
+}
