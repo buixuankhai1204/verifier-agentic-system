@@ -14,13 +14,15 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 | T5 | Read code from a bare git mirror | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #7 |
 | T6 | Run a tool loop against the AI provider | pr-reviewer | endpoint | T1 | 2 | M | security-reviewer | #8 |
 | T3 | Save tokens and watch a repository | pr-reviewer | web | T14, T4, T6 | 3 | M | security-reviewer | #9 |
-| T7 | Review a pull request: hunt, disprove, write | pr-reviewer | job | T15, T4, T5, T6, T13 | 4 | L | security-reviewer, concurrency-reviewer | #10 |
+| T16 | Anchor and clean findings | pr-reviewer | job | T2 | 4 | M | security-reviewer | #28 |
+| T17 | Hunt, disprove, write | pr-reviewer | job | T16, T6, T13 | 5 | M | security-reviewer | #29 |
+| T7 | Run a claimed review and record it | pr-reviewer | job | T17, T15, T4, T5 | 6 | M | security-reviewer, concurrency-reviewer | #10 |
 | T13 | Gather related code and the user's checks | pr-reviewer | job | T4, T5 | 3 | M | security-reviewer | #11 |
-| T8 | Show drafts and post them once | pr-reviewer | web | T3, T7 | 5 | L | security-reviewer, concurrency-reviewer | #12 |
-| T10 | Propose and use lessons | pr-reviewer | job | T7 | 5 | M | security-reviewer, migration-reviewer | #13 |
-| T9 | Scan on a timer and recover | pr-reviewer | job | T8, T10 | 6 | M | concurrency-reviewer | #14 |
-| T12 | Add the eval set | pr-reviewer | docs | T10 | 6 | M | security-reviewer | #15 |
-| T11 | Manage lessons in the window | pr-reviewer | web | T9, T10 | 7 | S | security-reviewer | #16 |
+| T8 | Show drafts and post them once | pr-reviewer | web | T3, T7 | 7 | L | security-reviewer, concurrency-reviewer | #12 |
+| T10 | Propose and use lessons | pr-reviewer | job | T7 | 7 | M | security-reviewer, migration-reviewer | #13 |
+| T9 | Scan on a timer and recover | pr-reviewer | job | T8, T10 | 8 | M | concurrency-reviewer | #14 |
+| T12 | Add the eval set | pr-reviewer | docs | T10 | 8 | M | security-reviewer | #15 |
+| T11 | Manage lessons in the window | pr-reviewer | web | T9, T10 | 9 | S | security-reviewer | #16 |
 
 Every task also gets the `verifier` and `code-reviewer`. Paths are from the repository root. Tasks citing diagram steps also get the `diagram-conformance-reviewer`. Environment is none everywhere because no compose service is involved: screenshots are taken by Playwright on the browser-rendered UI with Tauri IPC mocked. The core package is `pr-reviewer-core`.
 
@@ -183,30 +185,60 @@ flowchart LR
 - **Environment:** none
 - **Out of scope:** scanning
 
-## T7 — Review a pull request: hunt, disprove, write
+## T16 — Anchor and clean findings
 
-- **Goal:** the use case that turns a claimed review into findings and a draft.
-- **Requirements:** R4, R5, R6, R11, R16, R17, R18, R19
-- **Diagram steps:** D2.4–D2.19, D3.2–D3.8
+- **Goal:** pure domain rules that filter, place and clean candidates.
+- **Requirements:** R5, R6
+- **Diagram steps:** none (prepares D2.19)
 - **Skill:** none
-- **Files:** `core/src/usecase/run_review.rs`, `core/src/usecase/prompts/`, `core/src/domain/anchoring.rs`
+- **Files:** `core/src/domain/anchoring.rs`, `core/src/domain/mod.rs`
+- **Done when:**
+  - [ ] a candidate without file, line and triggering scenario is dropped
+  - [ ] a point already raised in the discussion is skipped (exact check)
+  - [ ] findings outside changed lines go to the summary, and `@` mentions and remote images are stripped
+  - [ ] a diff too large for one pass is split by file and anything left out is recorded
+  - [ ] each finding carries one severity and at most three nits survive
+  - [ ] a missing-change finding anchors to the changed line that makes the change necessary
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
+- **Evidence:** none (pure rules or a scripted provider, shown in the window by T8)
+- **Environment:** none
+- **Out of scope:** lessons (T10), posting (T8)
+
+## T17 — Hunt, disprove, write
+
+- **Goal:** the passes that turn a diff into checked findings, without a database.
+- **Requirements:** R4, R5, R6, R16, R17
+- **Diagram steps:** D2.9–D2.18
+- **Skill:** none
+- **Files:** `core/src/usecase/prompts/`, `core/src/usecase/review_passes.rs`, `core/src/usecase/mod.rs`
 - **Done when:**
   - [ ] each of the five lenses gets its own pass
-  - [ ] a candidate without file, line and triggering scenario, or refuted by the disprove pass, is dropped
-  - [ ] points already raised in the discussion are not repeated
-  - [ ] findings outside changed lines go to the summary, and `@` mentions and remote images are stripped
-  - [ ] a diff too large for one pass is split by file and nothing is dropped silently
+  - [ ] a separate pass asks what should have changed and did not, and its candidates are disproved too
+  - [ ] a candidate refuted by the disprove pass is dropped
+  - [ ] every hunting pass receives the related code and matching checks
+  - [ ] one token budget covers all passes
+  - [ ] each comment states impact, trigger, fix and one severity, and unclear intent is a question
+- **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
+- **Evidence:** none (pure rules or a scripted provider, shown in the window by T8)
+- **Environment:** none
+- **Out of scope:** lessons (T10), posting (T8)
+
+## T7 — Run a claimed review and record it
+
+- **Goal:** the use case that runs a claimed review, handles failures and stores the result.
+- **Requirements:** R11, R18, R19
+- **Diagram steps:** D2.4–D2.7, D2.19, D3.2–D3.8
+- **Skill:** none
+- **Files:** `core/src/usecase/run_review.rs`, `core/src/usecase/mod.rs`
+- **Done when:**
   - [ ] no transaction is open during a network call
   - [ ] a refusal, bad token, missing commit, invalid output, budget or time limit marks the review failed with reason and usage and posts nothing
   - [ ] a transient failure queues it again, and the third one fails it
-  - [ ] one token budget covers all passes
-  - [ ] every hunting pass receives the related code and matching checks
-  - [ ] a missing-change finding anchors to the changed line that makes the change necessary
-  - [ ] a separate pass asks what should have changed and did not, and its candidates are disproved too
-  - [ ] each comment states impact, trigger, fix and one severity, unclear intent is a question, and at most three nits survive
   - [ ] rejected candidates and their reasons, files read and skipped, and checks applied are saved
+  - [ ] a head that moved since queueing fails the review with a reason, and a shortened file list is recorded
+  - [ ] the GitHub and git mirror calls retry with a capped backoff
 - **Verify:** `cargo fmt --manifest-path Cargo.toml --all --check`, `cargo clippy --manifest-path Cargo.toml -p pr-reviewer-core --all-targets -- -D warnings`, `cargo test --locked --manifest-path Cargo.toml -p pr-reviewer-core`
-- **Evidence:** none (tested with a scripted provider, shown in the window by T8)
+- **Evidence:** none (pure rules or a scripted provider, shown in the window by T8)
 - **Environment:** none
 - **Out of scope:** lessons (T10), posting (T8)
 
@@ -331,3 +363,4 @@ requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 - 2026-12-21: T2 split into T2, T14 and T15 because it did not fit one PR. No requirement or diagram changed. T14 also stores the pull request title and the diff side of a finding.
 - 2026-12-21: T6 no longer cites D2.11, D3.2 or D3.3: they are GitHub and git calls outside its files, and T7 already cites all three. No requirement or diagram changed.
 - 2026-12-21: T8, T9 and T10 also list the store port and SQLite adapter, because the store has no finding edit or removal and no lookup of reviews by status. No requirement or diagram changed.
+- 2026-12-21: T7 split into T16, T17 and T7 (assumption A9) because it did not fit one PR. No requirement or diagram changed. T7 also records a moved head and a shortened file list, and retries the GitHub and git calls of D3.5.
