@@ -1,0 +1,53 @@
+.lessons {
+  margin-block-start: var(--space-6);
+}
+
+.lessons select,
+.lessons textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.lessons ul {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lessons .lesson-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.lessons .lesson-list form {
+  margin: 0;
+}
+
+.lessons .lesson-text,
+.lessons blockquote {
+  white-space: pre-wrap;
+}
+
+.lessons blockquote {
+  margin: 0;
+  padding-inline-start: var(--space-2);
+  border-inline-start: 2px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+
+.lessons .confirm {
+  display: grid;
+  gap: var(--space-2);
+}

@@ -1,0 +1,82 @@
+import { useCallback, useRef, useState } from 'react';
+import type { Repository } from '../settings/api';
+import { done, LoadFailed, Status, type Outcome } from '../settings/Status';
+import { useLoaded } from '../settings/useLoaded';
+import { listLessons, type LessonStatus } from './api';
+import { LessonRow } from './LessonRow';
+import { Pages } from './Pages';
+
+export function LessonList({
+  repository,
+  status,
+  busy,
+  running,
+}: {
+  repository: Repository;
+  status: LessonStatus;
+  busy: boolean;
+  running: (change: 1 | -1) => void;
+}) {
+  const [page, setPage] = useState(1);
+  const load = useCallback(async () => {
+    const found = await listLessons(repository.id, status, page);
+    if (found.items.length === 0 && page > 1) {
+      setPage(page - 1);
+    }
+    return found;
+  }, [repository.id, status, page]);
+  const { loaded, reload, retry } = useLoaded(load);
+  const [outcome, setOutcome] = useState<Outcome>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  function show(next: number) {
+    setPage(next);
+    setOutcome(null);
+    heading.current?.focus();
+  }
+
+  function changed(message: string, left: boolean) {
+    setOutcome(done(message));
+    reload();
+    if (left) {
+      heading.current?.focus();
+    }
+  }
+
+  return (
+    <>
+      <h3 ref={heading} tabIndex={-1}>
+        {status.charAt(0).toUpperCase() + status.slice(1)} lessons of {repository.owner}/
+        {repository.name}
+      </h3>
+      <Status outcome={outcome} />
+      {loaded.status === 'loading' ? <p>Loading lessons…</p> : null}
+      {loaded.status === 'failed' ? <LoadFailed reason={loaded.reason} retry={retry} /> : null}
+      {loaded.status === 'ready' && loaded.value.total === 0 ? (
+        <p className="muted">No {status} lesson.</p>
+      ) : null}
+      {loaded.status === 'ready' && loaded.value.total > 0 ? (
+        <>
+          <ul className="lesson-list">
+            {loaded.value.items.map((lesson) => (
+              <LessonRow
+                key={lesson.id}
+                lesson={lesson}
+                started={() => setOutcome(null)}
+                changed={changed}
+                running={running}
+              />
+            ))}
+          </ul>
+          <Pages
+            label="Lesson pages"
+            found={loaded.value}
+            page={page}
+            show={show}
+            disabled={busy}
+          />
+        </>
+      ) : null}
+    </>
+  );
+}

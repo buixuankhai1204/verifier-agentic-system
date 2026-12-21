@@ -1,4 +1,4 @@
-mod knowledge;
+pub mod knowledge;
 mod response;
 pub mod reviews;
 mod scanner;
@@ -22,5 +22,10 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         reviews::edit_comment,
         reviews::remove_comment,
         reviews::post_review,
+        knowledge::list_lessons,
+        knowledge::accept_lesson,
+        knowledge::retire_lesson,
+        knowledge::edit_lesson,
+        knowledge::delete_lesson,
     ]
 }
