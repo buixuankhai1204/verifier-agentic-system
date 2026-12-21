@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export type Loaded<T> =
   { status: 'loading' } | { status: 'failed'; reason: string } | { status: 'ready'; value: T };
@@ -18,7 +18,7 @@ export function useLoaded<T>(load: () => Promise<T>) {
     };
   }, [load, attempt]);
 
-  const reload = () => setAttempt((count) => count + 1);
+  const reload = useCallback(() => setAttempt((count) => count + 1), []);
   const retry = () => {
     setLoaded({ status: 'loading' });
     reload();

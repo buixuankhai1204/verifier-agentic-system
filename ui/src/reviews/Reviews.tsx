@@ -3,6 +3,7 @@ import { LoadFailed } from '../settings/Status';
 import { useLoaded } from '../settings/useLoaded';
 import { listReviews } from './api';
 import { ReviewCard } from './ReviewCard';
+import { Scanning } from './Scanning';
 import './reviews.css';
 
 export function Reviews() {
@@ -18,6 +19,7 @@ export function Reviews() {
 
   return (
     <div className="reviews">
+      <Scanning />
       <section aria-labelledby="reviews-heading">
         <h2 id="reviews-heading" ref={heading} tabIndex={-1}>
           Reviews

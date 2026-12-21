@@ -170,3 +170,78 @@ test('a comment can be edited at 375 px without scrolling sideways', async ({ pa
   );
   expect(overflow).toBe(0);
 });
+
+const watched = (name: string, id: string) => ({
+  id,
+  owner: 'acme',
+  name,
+  branchPattern: 'task/*',
+  autoPost: false,
+});
+
+const scanned = (repositoryId: string, changed: object = {}) => ({
+  repositoryId,
+  dailyLimitReached: false,
+  error: null,
+  ...changed,
+});
+
+const scanning = (items: unknown[], changed: object = {}) => ({
+  list_repositories: page([watched('api', 'a'), watched('web', 'w')]),
+  scan_status: {
+    scanning: false,
+    lastFinishedAt: '2026-12-22T08:30:00+00:00',
+    repositories: page(items),
+    ...changed,
+  },
+});
+
+test('a running scan is shown', async ({ page: browser }) => {
+  await open(browser, scanning([scanned('a'), scanned('w')], { scanning: true }));
+
+  await expect(browser.getByText('Scanning for pull requests…')).toBeVisible();
+  await capture(browser, 'scan-running');
+});
+
+test('a repository at its daily limit says so', async ({ page: browser }) => {
+  await open(browser, scanning([scanned('a', { dailyLimitReached: true }), scanned('w')]));
+
+  await expect(browser.getByRole('listitem', { name: 'acme/api' })).toContainText(
+    'Daily review limit reached',
+  );
+  await capture(browser, 'scan-daily-limit');
+});
+
+test('a repository error is shown under that repository at 375 px', async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 375, height: 720 });
+  const error = `GitHub could not be reached: ${'a'.repeat(120)}`;
+  await open(browser, scanning([scanned('a'), scanned('w', { error })]));
+
+  await expect(browser.getByRole('listitem', { name: 'acme/web' })).toContainText(
+    'GitHub could not be reached',
+  );
+  const overflow = await browser.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBe(0);
+  await capture(browser, 'scan-repository-error');
+});
+
+test('a failed review can be queued again', async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1000, height: 840 });
+  const broken = { ...review, status: 'failed', reason: 'the AI provider rejected the key' };
+  const other = { ...broken, id: 'r8', number: 8, title: 'Retry the upload' };
+  const draft = { ...review, id: 'r9', number: 9, title: 'Name the timeout' };
+  const queued = { ...review, status: 'queued' };
+  await open(browser, {
+    ...scanning([scanned('a'), scanned('w')]),
+    list_reviews: inTurn(page([broken, other, draft]), page([queued, other, draft])),
+    review_now: queued,
+  });
+
+  await browser.getByRole('button', { name: 'Review now' }).first().click();
+
+  await expect(browser.getByText('Queued for review.')).toBeVisible();
+  await expect(browser.getByRole('button', { name: 'Review now' })).toHaveCount(1);
+  await capture(browser, 'scan-review-now');
+});

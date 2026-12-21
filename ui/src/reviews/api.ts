@@ -32,6 +32,22 @@ export interface Finding {
   body: string;
 }
 
+export interface RepositoryScan {
+  repositoryId: string;
+  dailyLimitReached: boolean;
+  error: string | null;
+}
+
+export interface ScanStatus {
+  scanning: boolean;
+  lastFinishedAt: string | null;
+  repositories: Page<RepositoryScan>;
+}
+
+export const scanStatus = (page: number) => invoke<ScanStatus>('scan_status', { page });
+
+export const reviewNow = (reviewId: string) => invoke<Review>('review_now', { reviewId });
+
 export const editComment = (findingId: string, body: string) =>
   invoke<Finding>('edit_comment', { findingId, body });
 

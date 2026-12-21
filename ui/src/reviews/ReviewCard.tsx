@@ -1,7 +1,14 @@
 import { useCallback, useId, useRef, useState } from 'react';
 import { done, failed, LoadFailed, Status, type Outcome } from '../settings/Status';
 import { useLoaded } from '../settings/useLoaded';
-import { allFindings, postReview, type Finding, type Review, type ReviewStatus } from './api';
+import {
+  allFindings,
+  postReview,
+  reviewNow,
+  type Finding,
+  type Review,
+  type ReviewStatus,
+} from './api';
 import { Candidate, Comment, type Drafting } from './Comment';
 
 const statusNames: Record<ReviewStatus, string> = {
@@ -34,12 +41,12 @@ function explanation({ status, reason, headSha }: Review) {
   return null;
 }
 
-interface PostResult {
+interface Answered {
   status: ReviewStatus;
   outcome: Outcome;
 }
 
-function resultOf(review: Review): PostResult {
+function postedResult(review: Review): Answered {
   const outcome =
     review.status === 'posted'
       ? done('Posted to GitHub.')
@@ -47,16 +54,21 @@ function resultOf(review: Review): PostResult {
   return { status: review.status, outcome };
 }
 
+const queuedResult = (review: Review): Answered => ({
+  status: review.status,
+  outcome: done('Queued for review.'),
+});
+
 export function ReviewCard({ review, changed }: { review: Review; changed: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [posting, setPosting] = useState(false);
+  const [sending, setSending] = useState(false);
   const [editors, setEditors] = useState(0);
   const [answered, setAnswered] = useState<{ from: Review; to: Review } | null>(null);
-  const [result, setResult] = useState<PostResult | null>(null);
+  const [result, setResult] = useState<Answered | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const post = useRef<HTMLButtonElement>(null);
+  const action = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const holdId = useId();
   const current = answered?.from === review ? answered.to : review;
@@ -79,24 +91,25 @@ export function ReviewCard({ review, changed }: { review: Review; changed: () =>
     return () => setEditors((count) => count - 1);
   }, []);
 
-  const send = () =>
+  const send = (
+    command: (reviewId: string) => Promise<Review>,
+    resultOf: (sent: Review) => Answered,
+    refusal: string,
+  ) =>
     exclusively(async () => {
-      setPosting(true);
+      setSending(true);
       setResult(null);
       try {
-        const sent = await postReview(review.id);
-        if (document.activeElement === post.current) {
+        const sent = await command(review.id);
+        if (document.activeElement === action.current) {
           heading.current?.focus();
         }
         setAnswered({ from: review, to: sent });
         setResult(resultOf(sent));
       } catch (reason) {
-        setResult({
-          status: review.status,
-          outcome: failed(`Not posted: ${String(reason)}`),
-        });
+        setResult({ status: review.status, outcome: failed(`${refusal}: ${String(reason)}`) });
       }
-      setPosting(false);
+      setSending(false);
       changed();
     });
 
@@ -127,17 +140,17 @@ export function ReviewCard({ review, changed }: { review: Review; changed: () =>
               </button>
               {draft ? (
                 <button
-                  ref={post}
+                  ref={action}
                   type="button"
                   aria-describedby={held ? `${titleId} ${holdId}` : titleId}
                   aria-disabled={busy || held}
                   onClick={() => {
                     if (!held) {
-                      void send();
+                      void send(postReview, postedResult, 'Not posted');
                     }
                   }}
                 >
-                  {posting ? 'Posting…' : 'Post review'}
+                  {sending ? 'Posting…' : 'Post review'}
                 </button>
               ) : null}
             </div>
@@ -147,6 +160,19 @@ export function ReviewCard({ review, changed }: { review: Review; changed: () =>
               </p>
             ) : null}
           </>
+        ) : null}
+        {current.status === 'failed' ? (
+          <div className="actions">
+            <button
+              ref={action}
+              type="button"
+              aria-describedby={titleId}
+              aria-disabled={busy}
+              onClick={() => void send(reviewNow, queuedResult, 'Not queued')}
+            >
+              {sending ? 'Queueing…' : 'Review now'}
+            </button>
+          </div>
         ) : null}
         <Status outcome={outcome} />
         {hasDraft.has(current.status) && open ? (
