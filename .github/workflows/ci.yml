@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -18,6 +20,7 @@ env:
 jobs:
   core:
     name: Core (Linux)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,6 +44,7 @@ jobs:
 
   shell:
     name: Shell (macOS)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -70,6 +74,7 @@ jobs:
 
   ui:
     name: UI
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
