@@ -1,0 +1,35 @@
+.reviews {
+  margin-block-end: var(--space-6);
+}
+
+.reviews .cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reviews article,
+.reviews .details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.reviews article {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.reviews h4,
+.reviews ul {
+  margin: 0;
+}
+
+.reviews .text {
+  white-space: pre-wrap;
+}

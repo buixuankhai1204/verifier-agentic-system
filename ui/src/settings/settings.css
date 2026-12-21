@@ -1,32 +1,32 @@
-.settings {
+:is(.settings, .reviews) {
   display: grid;
   gap: var(--space-6);
   max-width: 40rem;
 }
 
-.settings section,
-.settings form,
-.settings label {
+:is(.settings, .reviews) section,
+:is(.settings, .reviews) form,
+:is(.settings, .reviews) label {
   display: grid;
   gap: var(--space-2);
 }
 
-.settings section {
+:is(.settings, .reviews) section {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.settings form {
+:is(.settings, .reviews) form {
   margin-block-end: var(--space-4);
 }
 
-.settings h2,
-.settings h3,
-.settings p {
+:is(.settings, .reviews) h2,
+:is(.settings, .reviews) h3,
+:is(.settings, .reviews) p {
   margin: 0;
   overflow-wrap: anywhere;
 }
 
-.settings input:not([type='checkbox']) {
+:is(.settings, .reviews) input:not([type='checkbox']) {
   box-sizing: border-box;
   width: 100%;
   padding: var(--space-2);
@@ -37,19 +37,19 @@
   font: inherit;
 }
 
-.settings label.check {
+:is(.settings, .reviews) label.check {
   display: flex;
   align-items: center;
 }
 
-.settings .actions {
+:is(.settings, .reviews) .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
 
-.settings button {
+:is(.settings, .reviews) button {
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--color-accent);
   border-radius: var(--radius);
@@ -59,17 +59,17 @@
   cursor: pointer;
 }
 
-.settings button.secondary {
+:is(.settings, .reviews) button.secondary {
   background: var(--color-surface);
   color: var(--color-accent);
 }
 
-.settings button:disabled {
+:is(.settings, .reviews) button:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.settings .repositories {
+:is(.settings, .reviews) .repositories {
   display: grid;
   gap: var(--space-4);
   margin: 0;
@@ -77,21 +77,21 @@
   list-style: none;
 }
 
-.settings .repositories form {
+:is(.settings, .reviews) .repositories form {
   margin: 0;
   padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
 
-.settings .muted {
+:is(.settings, .reviews) .muted {
   color: var(--color-muted);
 }
 
-.settings .success {
+:is(.settings, .reviews) .success {
   color: var(--color-success);
 }
 
-.settings .danger {
+:is(.settings, .reviews) .danger {
   color: var(--color-danger);
 }
