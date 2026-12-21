@@ -2,7 +2,7 @@
 id: 1-pr-reviewer-desktop-agent
 title: Desktop PR reviewer agent
 issue: 1
-status: integrating
+status: done
 merge_policy: auto
 services: [pr-reviewer]
 approved_by: buixuankhai1204
