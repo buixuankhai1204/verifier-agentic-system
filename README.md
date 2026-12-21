@@ -1,6 +1,112 @@
 # Jarvis
 
-A desktop pull request reviewer built with Rust and Tauri. See `CLAUDE.md` and `docs/epics/`.
+A desktop pull request reviewer built with Rust and Tauri. It watches repositories, reviews
+matching pull requests with your own AI and GitHub tokens, holds each review as a draft until you
+post it, and keeps the lessons about a project that you accept.
+
+The spec is in `docs/epics/1-pr-reviewer-desktop-agent/`, the coding rules in `CLAUDE.md`.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph app["One desktop process"]
+        UI["ui/<br/>React screens in the Tauri window"]
+        SHELL["src-tauri/<br/>commands, composition root, scan timer"]
+        subgraph core["core/ (no Tauri dependency)"]
+            UC["usecase<br/>one flow per type, owns the transaction"]
+            DOMAIN["domain<br/>rules, no framework imports"]
+            PORT["platform/port<br/>traits and the transaction handle"]
+            ADAPTER["adapter<br/>sqlite, keychain, github, gitmirror, anthropic"]
+        end
+    end
+    UI -- IPC --> SHELL
+    SHELL --> UC
+    SHELL -- wires --> ADAPTER
+    UC --> DOMAIN
+    UC --> PORT
+    PORT --> DOMAIN
+    ADAPTER -- implements --> PORT
+    ADAPTER --> DB[("SQLite file")]
+    ADAPTER --> KC[("OS keychain")]
+    ADAPTER --> GIT[("bare git mirrors")]
+    ADAPTER --> GH["GitHub"]
+    ADAPTER --> AI["Anthropic API"]
+```
+
+Source dependencies point inward, and only `src-tauri` wires adapters. There is no server: the
+database is a file in the app's data directory, and tokens stay in the OS keychain.
+
+### How a review happens
+
+```mermaid
+flowchart LR
+    SCAN["scan every 5 minutes"] --> QUEUE["queue new heads"]
+    QUEUE --> GATHER["gather diff, related code,<br/>your checks and lessons"]
+    GATHER --> HUNT["hunt through five lenses<br/>and for missing changes"]
+    HUNT --> DISPROVE["try to disprove each finding"]
+    DISPROVE --> DRAFT["draft"]
+    DRAFT -- "you post, or auto-post" --> POSTED["review on GitHub"]
+    POSTED --> LEARN["later scans propose lessons<br/>from the feedback"]
+```
+
+## Run the app
+
+The app has been built and tested in CI on macOS. There is no installer yet.
+
+You need:
+
+- Rust 1.94.1 or newer
+- Node 24
+- `git` on your `PATH`
+- an Anthropic API key and a GitHub token that can read the repository and write pull request
+  reviews
+
+Install the UI packages once:
+
+```bash
+npm --prefix ui ci
+```
+
+Start the UI server and leave it running:
+
+```bash
+npm --prefix ui run dev
+```
+
+In a second terminal, start the app:
+
+```bash
+cargo run -p pr-reviewer
+```
+
+Then, in the window:
+
+1. Save your AI key and GitHub token.
+2. Add a repository. Its code is sent to the AI provider when a pull request is reviewed.
+3. Open a pull request on a branch matching the repository's pattern (default `task/*`).
+4. Read the draft, edit or remove comments, and post it.
+
+Reviews spend your own tokens. The default model is `claude-sonnet-5-5`, with 1,500,000 tokens per
+review and 20 reviews per repository per day, all changeable in settings. The app scans only while
+it is open.
+
+## Check the code
+
+```bash
+cargo fmt --all --check
+```
+
+```bash
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+```bash
+cargo test --locked --workspace
+```
+
+In `ui/`: `npm run build`, `lint`, `format:check`, `typecheck`, `test` and `e2e`. The eval set is
+described in `eval/README.md`.
 
 ## Your own checks
 
