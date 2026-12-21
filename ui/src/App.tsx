@@ -1,3 +1,4 @@
+import { LessonsScreen } from './lessons/LessonsScreen';
 import { SettingsScreen } from './settings/SettingsScreen';
 
 export function App() {
@@ -5,6 +6,7 @@ export function App() {
     <main>
       <h1>Jarvis</h1>
       <SettingsScreen />
+      <LessonsScreen />
     </main>
   );
 }
