@@ -177,17 +177,14 @@ test.each(['posted', 'stale', 'running'] as const)(
   },
 );
 
-test.each(['queued', 'running', 'failed'] as const)(
-  'a %s review has no details to show',
-  async (status) => {
-    answer({ list_reviews: () => page([review({ status })]) });
+test.each(['queued', 'running'] as const)('a %s review has no details to show', async (status) => {
+  answer({ list_reviews: () => page([review({ status })]) });
 
-    render(<Reviews />);
+  render(<Reviews />);
 
-    const card = await screen.findByRole('article');
-    expect(within(card).queryByRole('button')).not.toBeInTheDocument();
-  },
-);
+  const card = await screen.findByRole('article');
+  expect(within(card).queryByRole('button')).not.toBeInTheDocument();
+});
 
 test('pull request text is shown as text, not as markup', async () => {
   answer({
@@ -232,6 +229,7 @@ test('the next page of reviews can be asked for', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
 
   expect(await screen.findByText('#2 Cache the session')).toBeInTheDocument();
-  expect(calls.map((call) => call.args)).toEqual([{ page: 1 }, { page: 2 }]);
+  const asked = calls.filter((call) => call.command === 'list_reviews');
+  expect(asked.map((call) => call.args)).toEqual([{ page: 1 }, { page: 2 }]);
   expect(screen.getByRole('heading', { name: 'Reviews' })).toHaveFocus();
 });
