@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use globset::Glob;
 use uuid::Uuid;
 
+use super::complexity::Complexity;
 use super::provider::ProviderKind;
 
 pub const DEFAULT_BRANCH_PATTERN: &str = "task/*";
@@ -104,6 +105,19 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn model_for(&self, complexity: Complexity) -> &str {
+        let chosen = match complexity {
+            Complexity::Low => &self.model_low,
+            Complexity::Medium => &self.model,
+            Complexity::High => &self.model_high,
+        };
+        if chosen.trim().is_empty() {
+            &self.model
+        } else {
+            chosen
+        }
+    }
+
     pub fn new(
         model: &str,
         token_budget: u64,
@@ -203,6 +217,20 @@ mod tests {
     #[test]
     fn an_untouched_installation_reviews_with_sonnet() {
         assert_eq!(Settings::default().model, "claude-sonnet-5-5");
+    }
+
+    #[test]
+    fn each_level_has_its_model_and_a_blank_one_falls_back_to_the_standard_model() {
+        let settings = Settings {
+            model: "mid".to_owned(),
+            model_low: "small".to_owned(),
+            model_high: "  ".to_owned(),
+            ..Settings::default()
+        };
+
+        assert_eq!(settings.model_for(Complexity::Low), "small");
+        assert_eq!(settings.model_for(Complexity::Medium), "mid");
+        assert_eq!(settings.model_for(Complexity::High), "mid");
     }
 
     #[test]

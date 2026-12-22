@@ -144,6 +144,43 @@ impl Review {
         Ok(())
     }
 
+    pub fn route(
+        &mut self,
+        complexity: Complexity,
+        model: String,
+        provider: ProviderKind,
+    ) -> Result<(), IllegalTransition> {
+        self.require_running()?;
+        self.0.complexity = Some(complexity);
+        self.0.routed_model = Some(model);
+        self.0.routed_provider = Some(provider);
+        Ok(())
+    }
+
+    pub fn route_for(&self, provider: ProviderKind) -> Option<(Complexity, &str)> {
+        match (
+            &self.0.complexity,
+            &self.0.routed_model,
+            self.0.routed_provider,
+        ) {
+            (Some(complexity), Some(model), Some(routed)) if routed == provider => {
+                Some((*complexity, model))
+            }
+            _ => None,
+        }
+    }
+
+    fn require_running(&self) -> Result<(), IllegalTransition> {
+        if self.0.status == ReviewStatus::Running {
+            Ok(())
+        } else {
+            Err(IllegalTransition {
+                from: self.0.status,
+                to: ReviewStatus::Running,
+            })
+        }
+    }
+
     pub fn requeue_after_restart(&mut self) -> Result<(), IllegalTransition> {
         self.advance(ReviewStatus::Running, ReviewStatus::Queued)
     }
@@ -361,5 +398,30 @@ mod tests {
         assert_eq!(state.served_models, expected.served_models);
         assert_eq!(state.github, Some(github_ids()));
         assert_eq!(state.reason, None);
+    }
+
+    #[test]
+    fn a_route_is_kept_for_its_provider_only_and_only_while_running() {
+        let mut review = review_in(Running);
+
+        review
+            .route(Complexity::High, "big".to_owned(), ProviderKind::Gemini)
+            .unwrap();
+
+        assert_eq!(
+            review.route_for(ProviderKind::Gemini),
+            Some((Complexity::High, "big"))
+        );
+        assert_eq!(review.route_for(ProviderKind::OpenAi), None);
+        review.retry_later("slow".to_owned(), spent(0, 0)).unwrap();
+        assert_eq!(
+            review.route_for(ProviderKind::Gemini),
+            Some((Complexity::High, "big"))
+        );
+        assert!(
+            review
+                .route(Complexity::Low, "small".to_owned(), ProviderKind::Gemini)
+                .is_err()
+        );
     }
 }

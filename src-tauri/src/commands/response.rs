@@ -1,3 +1,4 @@
+use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
 use pr_reviewer_core::domain::pagination::Page;
@@ -185,6 +186,8 @@ pub struct ReviewResponse {
     input_tokens: u64,
     output_tokens: u64,
     served_models: Vec<String>,
+    complexity: Option<&'static str>,
+    routed_model: Option<String>,
 }
 
 impl From<Review> for ReviewResponse {
@@ -208,6 +211,8 @@ impl From<Review> for ReviewResponse {
             input_tokens: state.usage.input_tokens,
             output_tokens: state.usage.output_tokens,
             served_models: state.served_models,
+            complexity: state.complexity.map(Complexity::id),
+            routed_model: state.routed_model,
         }
     }
 }
