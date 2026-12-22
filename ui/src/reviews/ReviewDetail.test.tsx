@@ -426,3 +426,58 @@ test('a running review does not read its findings again on every poll tick', asy
   expect(callsTo(calls, 'list_findings')).toHaveLength(1);
   expect(screen.getByText('Showing 2 of 3 comments')).toBeInTheDocument();
 });
+
+test('a review that stops running while the first steps read is pending still gets its last steps', async () => {
+  let release: (value: unknown) => void = () => {};
+  let listed = 0;
+  let reads = 0;
+  const calls = answer({
+    list_reviews: () => page([review({ status: (listed += 1) === 1 ? 'running' : 'draft' })]),
+    list_findings: () => page([]),
+    list_review_steps: () => {
+      reads += 1;
+      if (reads === 1) {
+        return new Promise((resolve) => (release = resolve));
+      }
+      return stepPage([
+        step({ id: '0', position: 1, target: 'file-0' }),
+        step({ id: '1', position: 2, target: 'file-1' }),
+      ]);
+    },
+  });
+  render(<Reviews />);
+  await openDetails();
+  await screen.findByText('Loading steps…');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh reviews' }));
+  await screen.findByRole('button', { name: 'Post review' });
+
+  await act(async () => release(stepPage([step({ id: '0', position: 1, target: 'file-0' })])));
+
+  expect(await screen.findByText('file-1')).toBeInTheDocument();
+  expect(callsTo(calls, 'list_review_steps')).toHaveLength(2);
+});
+
+test('a failed first steps read leaves no final refresh to fire later', async () => {
+  let release: (reason: unknown) => void = () => {};
+  let listed = 0;
+  const calls = answer({
+    list_reviews: () => page([review({ status: (listed += 1) === 1 ? 'running' : 'draft' })]),
+    list_findings: () => page([]),
+    list_review_steps: () =>
+      callsTo(calls, 'list_review_steps').length === 1
+        ? new Promise((_, reject) => (release = reject))
+        : stepPage([step()]),
+  });
+  render(<Reviews />);
+  await openDetails();
+  await screen.findByText('Loading steps…');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh reviews' }));
+  await screen.findByRole('button', { name: 'Post review' });
+
+  await act(async () => release('steps unavailable'));
+  expect(await screen.findByText('steps unavailable')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+  expect(await screen.findByText('src/first-step.rs')).toBeInTheDocument();
+  expect(callsTo(calls, 'list_review_steps')).toHaveLength(2);
+});

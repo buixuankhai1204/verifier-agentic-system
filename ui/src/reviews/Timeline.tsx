@@ -66,11 +66,16 @@ export function Timeline({ reviewId, running, changed }: TimelineProps) {
           loaded.current = steps;
           busy.current = false;
           setLoad({ status: 'ready', steps });
+          if (finalPending.current) {
+            finalPending.current = false;
+            void refreshing.current();
+          }
         }
       },
       (reason: unknown) => {
         if (current) {
           busy.current = false;
+          finalPending.current = false;
           setLoad({ status: 'failed', reason: String(reason) });
         }
       },
@@ -78,6 +83,7 @@ export function Timeline({ reviewId, running, changed }: TimelineProps) {
     return () => {
       current = false;
       busy.current = false;
+      finalPending.current = false;
     };
   }, [reviewId, attempt]);
 
