@@ -992,7 +992,11 @@ mod tests {
             } else if asked.starts_with(DISPROVE) {
                 json!({ "verdicts": [{
                     "id": 1, "confirmed": true, "unclear_intent": false, "reason": "read it",
-                    "location": place, "scenario": "a payment settles"
+                    "trail": [{
+                        "role": "cause", "path": "worker/receipts.py", "line": 2, "side": "right",
+                        "text": "bus.subscribe(\"order.paid\", mailer.send_receipt)"
+                    }],
+                    "scenario": "a payment settles"
                 }] })
             } else if asked.starts_with(WRITE) {
                 json!({ "comments": [{
@@ -1036,7 +1040,7 @@ mod tests {
         let recorded = reviewer.review(&case).await.unwrap();
 
         let asked = provider.asked.lock().unwrap();
-        assert!(asked[0].contains("+    bus.publish(\\\"order.settled\\\""));
+        assert!(asked[0].contains("R3 +     bus.publish(\\\"order.settled\\\""));
         assert!(asked[0].contains("bus.subscribe(\\\"order.paid\\\""));
         assert_eq!(recorded.tokens.input, 10 * asked.len() as u64);
         let score = score_of(&case, &recorded);

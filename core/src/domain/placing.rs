@@ -1,6 +1,6 @@
 use crate::domain::anchoring::hunk_start;
 
-const REACH: u32 = 50;
+pub const REACH: u32 = 50;
 const DISTINCTIVE: usize = 4;
 
 #[derive(Clone, Copy)]
@@ -26,21 +26,20 @@ fn rows(patch: &str) -> impl Iterator<Item = Row<'_>> {
         let text = rest.as_str();
         match sign {
             Some('\\') => Row::Unnumbered(line),
-            Some('-') => {
-                *old += 1;
-                Row::Removed(*old - 1, text)
-            }
-            Some('+') => {
-                *new += 1;
-                Row::Added(*new - 1, text)
-            }
+            Some('-') => Row::Removed(advance(old), text),
+            Some('+') => Row::Added(advance(new), text),
             _ => {
-                *old += 1;
-                *new += 1;
-                Row::Context(*new - 1, text)
+                advance(old);
+                Row::Context(advance(new), text)
             }
         }
     })
+}
+
+fn advance(number: &mut u32) -> u32 {
+    let current = *number;
+    *number = current.saturating_add(1);
+    current
 }
 
 pub fn number_patch(patch: &str) -> String {
@@ -123,6 +122,15 @@ mod tests {
     fn lines_outside_a_readable_hunk_are_left_unnumbered() {
         let patch = "preamble\n@@ broken @@\n+a";
         assert_eq!(number_patch(patch), patch);
+    }
+
+    #[test]
+    fn a_hunk_header_at_the_largest_number_stays_there() {
+        let patch = "@@ -4294967295 +4294967295 @@\n-a\n+b\n c\n-d\n+e";
+        assert_eq!(
+            number_patch(patch),
+            "@@ -4294967295 +4294967295 @@\nL4294967295 - a\nR4294967295 + b\nR4294967295   c\nL4294967295 - d\nR4294967295 + e"
+        );
     }
 
     #[test]

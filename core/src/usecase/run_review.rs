@@ -717,7 +717,11 @@ mod tests {
         let verdict = |id: u32, confirmed: bool, line: u32, reason: &str| {
             json!({
                 "id": id, "confirmed": confirmed, "unclear_intent": false, "reason": reason,
-                "location": place("src/a.rs", line), "scenario": "an empty list",
+                "trail": [{
+                    "role": "cause", "path": "src/a.rs", "line": line, "side": "right",
+                    "text": "new",
+                }],
+                "scenario": "an empty list",
             })
         };
         json!({ "verdicts": [
@@ -1052,8 +1056,12 @@ mod tests {
             if path == LOST_PATH {
                 return Err(CodeReaderError::Unreachable("no route".to_owned()));
             }
+            let text = match path {
+                "src/a.rs" => "new",
+                _ => "## src/*.rs\n- check totals",
+            };
             Ok(FileContent {
-                text: "## src/*.rs\n- check totals".to_owned(),
+                text: text.to_owned(),
                 note: None,
             })
         });
