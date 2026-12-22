@@ -556,3 +556,17 @@ test('the header keeps the line number when its place is checked', async () => {
 
   expect(screen.getByText('Blocker').closest('p')).toHaveTextContent('src/session.rs:42');
 });
+
+test.each([
+  ['an unchecked place', [place({ checked: false })], /^Blocker src\/session\.rs$/],
+  ['a checked place', [place()], /^Blocker src\/session\.rs:42$/],
+  ['no stored place', [], /^Blocker src\/session\.rs:42$/],
+])(
+  'a rejected candidate with %s shows its header accordingly and no flow',
+  async (_, trail, header) => {
+    await openWith(finding({ rejectionReason: 'The caller holds the lock.', trail }));
+
+    expect(screen.getByText('Blocker').closest('p')).toHaveTextContent(header);
+    expect(screen.queryByRole('list', { name: 'Flow' })).not.toBeInTheDocument();
+  },
+);
