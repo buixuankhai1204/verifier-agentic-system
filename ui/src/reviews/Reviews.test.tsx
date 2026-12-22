@@ -97,9 +97,9 @@ test('empty records say none', async () => {
   render(<Reviews />);
 
   await openDetails();
-  await screen.findByRole('heading', { name: 'Comments' });
+  await screen.findByText('This review has no comments and no rejected candidates.');
 
-  expect(screen.getAllByText('None.')).toHaveLength(6);
+  expect(screen.getAllByText('None.')).toHaveLength(4);
   expect(screen.queryByRole('heading', { name: 'Notes' })).not.toBeInTheDocument();
 });
 
@@ -177,8 +177,8 @@ test.each(['posted', 'stale', 'running'] as const)(
   },
 );
 
-test.each(['queued', 'running'] as const)('a %s review has no details to show', async (status) => {
-  answer({ list_reviews: () => page([review({ status })]) });
+test('a queued review has no details to show', async () => {
+  answer({ list_reviews: () => page([review({ status: 'queued' })]) });
 
   render(<Reviews />);
 

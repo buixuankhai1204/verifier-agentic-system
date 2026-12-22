@@ -56,6 +56,7 @@ export const defaults: Record<string, Handler> = {
     repositories: { items: [], total: 0, page: 1, perPage: 20 },
   }),
   list_reviews: () => ({ items: [], total: 0, page: 1, perPage: 20 }),
+  list_review_steps: () => ({ items: [], total: 0, page: 1, perPage: 20, truncated: false }),
 };
 
 export function answer(handlers: Record<string, Handler> = {}) {

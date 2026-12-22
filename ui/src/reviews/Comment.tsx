@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
+import { Chip } from '../ui/Chip';
 import { failed, Status, type Outcome } from '../ui/Status';
 import { editComment, removeComment, type Finding, type Severity } from './api';
 
-const severityNames: Record<Severity, string> = {
+export const severityNames: Record<Severity, string> = {
   blocker: 'Blocker',
   shouldFix: 'Should fix',
   nit: 'Nit',
@@ -174,7 +175,9 @@ export function Candidate({
   return (
     <>
       <p id={titleId}>
-        <strong>{severityNames[finding.severity]}</strong>
+        <Chip tone={finding.severity === 'blocker' ? 'danger' : 'neutral'}>
+          {severityNames[finding.severity]}
+        </Chip>
         {finding.path === null ? null : (
           <>
             {' '}
