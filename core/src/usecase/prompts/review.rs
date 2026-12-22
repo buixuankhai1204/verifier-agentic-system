@@ -90,6 +90,13 @@ discussion already raised, and when several describe the same problem confirm on
 the others as repeats. Set `unclear_intent` to true when the code may well do what the author \
 meant. `reason` says why you confirmed or refuted it.";
 
+pub const MERGE: &str = "\
+`findings` lists review findings that share a place in the code. Say which of them are the same \
+problem: one cause that a single comment would cover, even when it has to be fixed in more than \
+one place. Findings that pass through the same line and go wrong for different reasons are \
+different problems. Give each set that is one problem as a list of its ids in `groups`. Leave out \
+a finding that stands alone, and give no group when all of them differ.";
+
 pub const WRITE: &str = "\
 Write the review comment for each finding in `findings`, one per id. `impact` says what goes \
 wrong and for whom, `trigger` says the scenario that causes it, `fix` says what to change, with \
@@ -166,6 +173,13 @@ pub fn verdicts_schema() -> Value {
             "trail": { "type": "array", "items": trail_place() },
             "scenario": nullable(json!({ "type": "string" })),
         })),
+    )
+}
+
+pub fn groups_schema() -> Value {
+    list_of(
+        "groups",
+        json!({ "type": "array", "items": { "type": "integer" } }),
     )
 }
 
