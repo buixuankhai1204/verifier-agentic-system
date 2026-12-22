@@ -48,6 +48,11 @@ export const defaults: Record<string, Handler> = {
     model: 'claude-sonnet-5-5',
     tokenBudget: 1500000,
     dailyReviewLimit: 20,
+    scanIntervalMinutes: 5,
+    autoScan: true,
+    smartRouting: false,
+    modelLow: '',
+    modelHigh: '',
   }),
   list_repositories: () => ({ items: [], total: 0, page: 1, perPage: 20 }),
   scan_status: () => ({

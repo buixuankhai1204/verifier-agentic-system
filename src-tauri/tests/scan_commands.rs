@@ -87,14 +87,25 @@ async fn shell(
     store: Arc<SqliteStore>,
     github: &MockServer,
 ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    shell_with_token(directory, store, github, true).await
+}
+
+async fn shell_with_token(
+    directory: &TempDir,
+    store: Arc<SqliteStore>,
+    github: &MockServer,
+    token_saved: bool,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     let secrets = Arc::new(Keychain::with_store(
         keyring_core::mock::Store::new().unwrap(),
     ));
     let token = ["host", "value", "under", "test"].join("-");
-    secrets
-        .save(SecretKind::GithubToken, &SecretString::from(token))
-        .await
-        .unwrap();
+    if token_saved {
+        secrets
+            .save(SecretKind::GithubToken, &SecretString::from(token))
+            .await
+            .unwrap();
+    }
     let app = mock_builder()
         .invoke_handler(handler())
         .build(mock_context(noop_assets()))
@@ -344,4 +355,47 @@ async fn scan_now_refuses_an_unknown_repository_and_a_reached_limit_with_a_reaso
 
     let status = call(&window, "scan_status", json!({"page": 1})).unwrap();
     assert_eq!(status["scanning"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scan_now_refusal_reasons_are_the_exact_texts_the_window_matches() {
+    let github = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/pulls"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([]))
+                .set_delay(Duration::from_secs(2)),
+        )
+        .mount(&github)
+        .await;
+    let data = TempDir::new().unwrap();
+    let (store, _repository) = watched(&data).await;
+    let (_app, window) = shell(&data, store.clone(), &github).await;
+
+    let started = call(&window, "scan_now", json!({}));
+    let second = call(&window, "scan_now", json!({}));
+
+    assert_eq!(started, Ok(json!({"started": true})));
+    assert_eq!(second, Err(json!("a scan is already running")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scan_now_token_failure_is_not_worded_like_a_refusal() {
+    let github = MockServer::start().await;
+    let data = TempDir::new().unwrap();
+    let (store, _repository) = watched(&data).await;
+    let (_app, window) = shell_with_token(&data, store, &github, false).await;
+
+    let failed = call(&window, "scan_now", json!({})).unwrap_err();
+
+    let reason = failed.as_str().unwrap();
+    assert!(reason.contains("token"));
+    for refusal in [
+        "a scan is already running",
+        "every repository has reached its daily review limit",
+        "the repository is not watched",
+    ] {
+        assert!(!reason.contains(refusal));
+    }
 }

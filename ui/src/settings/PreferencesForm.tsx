@@ -22,6 +22,8 @@ export function PreferencesSection() {
 const asText = (values: Preferences) => ({
   tokenBudget: String(values.tokenBudget),
   dailyReviewLimit: String(values.dailyReviewLimit),
+  scanIntervalMinutes: String(values.scanIntervalMinutes ?? 5),
+  autoScan: values.autoScan ?? true,
 });
 
 function PreferencesForm({ initial }: { initial: Preferences }) {
@@ -45,6 +47,8 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
         ...latest,
         tokenBudget: Number(edited.tokenBudget),
         dailyReviewLimit: Number(edited.dailyReviewLimit),
+        scanIntervalMinutes: Number(edited.scanIntervalMinutes),
+        autoScan: edited.autoScan,
       });
       setEdited(asText(saved));
       setOutcome(done('Preferences saved.'));
@@ -83,6 +87,28 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
           value={edited.dailyReviewLimit}
           onChange={(event) => edit({ dailyReviewLimit: event.target.value })}
         />
+      </label>
+      <label>
+        Minutes between scans
+        <input
+          type="number"
+          required
+          min={1}
+          max={1440}
+          step={1}
+          readOnly={busy}
+          value={edited.scanIntervalMinutes}
+          onChange={(event) => edit({ scanIntervalMinutes: event.target.value })}
+        />
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={busy}
+          checked={edited.autoScan}
+          onChange={(event) => edit({ autoScan: event.target.checked })}
+        />
+        Scan for new pull requests automatically
       </label>
       <div className="actions">
         <button type="submit" disabled={busy}>
