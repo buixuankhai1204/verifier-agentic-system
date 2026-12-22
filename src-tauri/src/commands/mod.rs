@@ -9,6 +9,7 @@ use tauri::ipc::Invoke;
 
 pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        settings::ai_providers,
         settings::save_token,
         settings::delete_token,
         settings::saved_tokens,

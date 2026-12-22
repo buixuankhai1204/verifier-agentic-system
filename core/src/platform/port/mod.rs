@@ -1,4 +1,5 @@
 pub mod ai_provider;
+pub mod ai_providers;
 pub mod code_host;
 pub mod code_reader;
 pub mod lesson_store;

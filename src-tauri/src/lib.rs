@@ -5,10 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pr_reviewer_core::adapter::anthropic::AnthropicProvider;
+use pr_reviewer_core::adapter::gemini::GeminiProvider;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::gitmirror::GitMirror;
 use pr_reviewer_core::adapter::keychain::Keychain;
+use pr_reviewer_core::adapter::openai::OpenAiProvider;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::platform::port::ai_providers::AiProviderSet;
 use tauri::{App, Builder, Manager, Runtime};
 
 pub use commands::handler;
@@ -58,8 +61,13 @@ pub async fn open_flows(
     let host = Arc::new(GitHub::new()?);
     let secrets = Arc::new(Keychain::platform()?);
     let ai = Arc::new(AnthropicProvider::new()?);
-    let settings = SettingsFlows::new(
+    let providers = Arc::new(AiProviderSet::new(
         ai.clone(),
+        Arc::new(OpenAiProvider::new()?),
+        Arc::new(GeminiProvider::new()?),
+    ));
+    let settings = SettingsFlows::new(
+        providers,
         host.clone(),
         secrets.clone(),
         store.clone(),
