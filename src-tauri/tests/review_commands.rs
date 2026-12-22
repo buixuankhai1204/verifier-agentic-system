@@ -112,6 +112,7 @@ impl Shell {
             placement: Placement::Line,
             scenario: Some("an empty list".to_owned()),
             body: body.to_owned(),
+            trail: Vec::new(),
         };
         let findings = [
             finding(Verdict::Confirmed, "This panics."),

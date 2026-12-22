@@ -262,6 +262,7 @@ fn finding(placement: Placement, path: &str, body: &str) -> Finding {
         placement,
         scenario: Some("an empty list".to_owned()),
         body: body.to_owned(),
+        trail: Vec::new(),
     }
 }
 

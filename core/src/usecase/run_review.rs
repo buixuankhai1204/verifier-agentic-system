@@ -526,6 +526,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 placement,
                 scenario,
                 body,
+                trail: Vec::new(),
             },
         )
         .collect()
@@ -1529,6 +1530,7 @@ mod tests {
             placement: Placement::Summary,
             scenario: None,
             body: clean_text(body),
+            trail: Vec::new(),
         };
 
         let summary = summary_of(&[

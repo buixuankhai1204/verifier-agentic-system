@@ -6,7 +6,7 @@ use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
-    DiffSide, Finding, Location, Placement, Severity, Verdict,
+    DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
 use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::provider::ProviderKind;
@@ -538,6 +538,12 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
         placement: Placement::Line,
         scenario: Some("empty input".to_owned()),
         body: "This panics.".to_owned(),
+        trail: vec![
+            trail_step(TrailRole::Fix, "src/z.rs", 40, DiffSide::Right, false),
+            trail_step(TrailRole::Cause, "src/lib.rs", 3, DiffSide::Left, true),
+            trail_step(TrailRole::Through, "src/b.rs", 7, DiffSide::Right, true),
+            trail_step(TrailRole::Breaks, "src/a.rs", 1, DiffSide::Right, false),
+        ],
     };
     let findings = [
         anchored.clone(),
@@ -550,6 +556,7 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
             location: None,
             placement: Placement::Summary,
             scenario: None,
+            trail: Vec::new(),
             ..anchored.clone()
         },
         Finding {
@@ -593,6 +600,107 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
     }
 
     assert_eq!(read, findings);
+}
+
+fn trail_step(role: TrailRole, path: &str, line: u32, side: DiffSide, checked: bool) -> TrailStep {
+    TrailStep {
+        role,
+        path: path.to_owned(),
+        line,
+        side,
+        checked,
+    }
+}
+
+const TRAIL_MIGRATION: i64 = 20_261_226_000_000;
+
+#[tokio::test]
+async fn a_finding_stored_before_trails_reads_with_an_empty_one() {
+    let database = Database::new();
+    database_before(&database, TRAIL_MIGRATION).await;
+    let (review_id, finding_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut old = raw(&database.path()).await;
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO repositories (id, owner, name, branch_pattern, auto_post) \
+         VALUES (?, 'o', 'n', '*', FALSE)",
+    )
+    .bind(repository_id)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO reviews (id, repository_id, number, title, head_sha, created_at, status, \
+         attempts, summary, coverage, input_tokens, output_tokens, served_models) \
+         VALUES (?, ?, 1, 'title', 'abc', '2026-12-21T00:00:00Z', 'draft', 0, '', '{}', 0, 0, '[]')",
+    )
+    .bind(review_id)
+    .bind(repository_id)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO findings (id, review_id, severity, verdict, path, line, side, placement, \
+         body) VALUES (?, ?, 'nit', 'confirmed', 'src/lib.rs', 3, 'right', 'line', 'Old.')",
+    )
+    .bind(finding_id)
+    .bind(review_id)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    old.close().await.unwrap();
+
+    let store = database.open().await;
+    let mut tx = store.begin().await.unwrap();
+    let found = store.finding(tx.as_mut(), finding_id).await.unwrap();
+
+    let found = found.unwrap();
+    assert_eq!(found.body, "Old.");
+    assert_eq!(found.trail, []);
+}
+
+#[tokio::test]
+async fn a_damaged_trail_is_a_store_error_and_unreadable_text_is_not_echoed() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let review = queued(&repository, 1, at(0));
+    add(&store, &review).await;
+    let finding_id = Uuid::new_v4();
+    let mut raw = raw(&database.path()).await;
+    sqlx::query(
+        "INSERT INTO findings (id, review_id, severity, verdict, placement, body) \
+         VALUES (?, ?, 'nit', 'confirmed', 'summary', 'Body.')",
+    )
+    .bind(finding_id)
+    .bind(review.id)
+    .execute(&mut raw)
+    .await
+    .unwrap();
+
+    for damaged in [
+        "secret not json",
+        "",
+        "{}",
+        r#"[{"role":"cause","path":"a","line":1,"side":"right"}]"#,
+        r#"[{"role":"cause","path":"a","line":-1,"side":"right","checked":true}]"#,
+        r#"[{"role":"origin","path":"a","line":1,"side":"right","checked":true}]"#,
+        r#"[{"role":"cause","path":"a","line":1,"side":"up","checked":true}]"#,
+    ] {
+        sqlx::query("UPDATE findings SET trail = ? WHERE id = ?")
+            .bind(damaged)
+            .bind(finding_id)
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        let mut tx = store.begin().await.unwrap();
+        let outcome = store.finding(tx.as_mut(), finding_id).await;
+
+        let Err(StoreError::Failed(message)) = outcome else {
+            panic!("{damaged} was read as {outcome:?}");
+        };
+        assert!(!message.contains("secret"), "{message}");
+    }
 }
 
 const PROVIDER_MIGRATION: i64 = 20_261_223_000_000;
