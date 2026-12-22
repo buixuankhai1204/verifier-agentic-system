@@ -6,14 +6,14 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
-| T1 | Add scan, routing and review columns | pr-reviewer | migration | — | 1 | M | — | |
-| T2 | Rate pull request complexity | pr-reviewer | feature | — | 1 | S | — | |
-| T3 | Save and read scan and routing preferences | pr-reviewer | feature | T1 | 2 | M | security-reviewer | |
-| T4 | Run the scheduled scan on the saved interval | pr-reviewer | job | T3 | 3 | M | concurrency-reviewer | |
-| T5 | Scan now from the core and the command | pr-reviewer | job | T4 | 4 | M | security-reviewer, concurrency-reviewer | |
-| T6 | Choose the review model by complexity | pr-reviewer | job | T1, T2, T3 | 3 | M | security-reviewer, concurrency-reviewer | |
-| T7 | Show scan control in settings | pr-reviewer | ui | T5 | 5 | M | — | |
-| T8 | Show routing in settings and on reviews | pr-reviewer | ui | T6, T7 | 6 | M | — | |
+| T1 | Add scan, routing and review columns | pr-reviewer | migration | — | 1 | M | — | #81 |
+| T2 | Rate pull request complexity | pr-reviewer | feature | — | 1 | S | — | #82 |
+| T3 | Save and read scan and routing preferences | pr-reviewer | feature | T1 | 2 | M | security-reviewer | #83 |
+| T4 | Run the scheduled scan on the saved interval | pr-reviewer | job | T3 | 3 | M | concurrency-reviewer | #84 |
+| T5 | Scan now from the core and the command | pr-reviewer | job | T4 | 4 | M | security-reviewer, concurrency-reviewer | #85 |
+| T6 | Choose the review model by complexity | pr-reviewer | job | T1, T2, T3 | 3 | M | security-reviewer, concurrency-reviewer | #86 |
+| T7 | Show scan control in settings | pr-reviewer | ui | T5 | 5 | M | — | #87 |
+| T8 | Show routing in settings and on reviews | pr-reviewer | ui | T6, T7 | 6 | M | — | #88 |
 
 Kinds: `migration`, `feature`, `adapter`, `job`, `ui`, `infra`, `docs`.
 Every task also gets the `verifier` and `code-reviewer`, and the `diagram-conformance-reviewer`
