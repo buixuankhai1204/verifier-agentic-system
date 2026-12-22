@@ -4,9 +4,11 @@ use chrono::Utc;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, Verdict,
 };
+use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::Repository;
 use pr_reviewer_core::domain::review::{Coverage, DraftContent, NewReview, Review, TokenUsage};
 use pr_reviewer_core::domain::review_step::NewStep;
@@ -40,6 +42,10 @@ struct Shell {
 
 impl Shell {
     async fn with_draft(github: &MockServer) -> Self {
+        Self::with_routed_draft(github, None).await
+    }
+
+    async fn with_routed_draft(github: &MockServer, route: Option<(Complexity, &str)>) -> Self {
         let data = TempDir::new().unwrap();
         let store = Arc::new(
             SqliteStore::open(&data.path().join("test.sqlite"))
@@ -89,6 +95,11 @@ impl Shell {
         ];
         let mut review = Review::queued(new.clone());
         review.start().unwrap();
+        if let Some((complexity, model)) = route {
+            review
+                .route(complexity, model.to_owned(), ProviderKind::Anthropic)
+                .unwrap();
+        }
         review
             .complete(DraftContent {
                 summary: String::new(),
@@ -336,4 +347,38 @@ async fn the_review_list_can_be_filtered_by_status() {
     assert_eq!(drafts["total"], json!(1));
     assert_eq!(posted["total"], json!(0));
     assert_eq!(posted["items"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_review_list_carries_the_level_and_model_a_review_ran_on() {
+    let github = github().await;
+    let cases = [
+        (
+            Some((Complexity::High, "big-model")),
+            json!("high"),
+            json!("big-model"),
+        ),
+        (
+            Some((Complexity::Low, "small-model")),
+            json!("low"),
+            json!("small-model"),
+        ),
+        (
+            Some((Complexity::Medium, "standard")),
+            json!("medium"),
+            json!("standard"),
+        ),
+        (None, json!(null), json!(null)),
+    ];
+    for (route, complexity, model) in cases {
+        let shell = Shell::with_routed_draft(&github, route).await;
+
+        let reviews = shell
+            .call("list_reviews", json!({"page": 1, "perPage": 5}))
+            .unwrap();
+
+        assert_eq!(reviews["items"][0]["complexity"], complexity);
+        assert_eq!(reviews["items"][0]["routedModel"], model);
+        assert_eq!(reviews["items"][0].get("routedProvider"), None);
+    }
 }
