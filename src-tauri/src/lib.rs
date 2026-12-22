@@ -65,12 +65,14 @@ pub async fn open_flows(
         Arc::new(OpenAiProvider::new()?),
         Arc::new(GeminiProvider::new()?),
     ));
+    let wake = Arc::new(tokio::sync::Notify::new());
     let settings = SettingsFlows::new(
         providers.clone(),
         host.clone(),
         secrets.clone(),
         store.clone(),
         store.clone(),
+        wake.clone(),
     );
     let lessons = LessonFlows::new(store.clone(), store.clone());
     let reviews = ReviewFlows::new(
@@ -89,6 +91,7 @@ pub async fn open_flows(
         store: store.clone(),
         lessons: store.clone(),
         steps: store,
+        wake,
     });
     scanner.recover().await?;
     Ok((settings, reviews, lessons, scanner))

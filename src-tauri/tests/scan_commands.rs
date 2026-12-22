@@ -112,6 +112,7 @@ async fn shell(
         store: store.clone(),
         lessons: store.clone(),
         steps: store,
+        wake: Arc::new(tokio::sync::Notify::new()),
     }));
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
