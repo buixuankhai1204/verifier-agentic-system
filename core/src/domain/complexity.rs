@@ -90,26 +90,55 @@ fn changed_lines(patch: &str) -> usize {
 }
 
 fn is_risky(path: &str) -> bool {
-    path_words(path)
-        .iter()
+    let chars: Vec<char> = path.chars().collect();
+    [SplitRule::AcronymThenWord, SplitRule::AcronymBeforeWord]
+        .into_iter()
+        .flat_map(|rule| path_words(&chars, rule))
         .any(|word| RISKY_WORDS.contains(&word.as_str()))
 }
 
-fn path_words(path: &str) -> Vec<String> {
+#[derive(Clone, Copy)]
+enum SplitRule {
+    AcronymThenWord,
+    AcronymBeforeWord,
+}
+
+fn starts_word(chars: &[char], index: usize, rule: SplitRule) -> bool {
+    if index == 0 {
+        return false;
+    }
+    let current = chars[index];
+    let previous = chars[index - 1];
+    let next = chars.get(index + 1).copied();
+    let after_lower_or_digit = previous.is_lowercase() || previous.is_numeric();
+    match rule {
+        SplitRule::AcronymThenWord => {
+            current.is_uppercase()
+                && (after_lower_or_digit
+                    || (previous.is_uppercase() && next.is_some_and(char::is_lowercase)))
+        }
+        SplitRule::AcronymBeforeWord => {
+            (current.is_uppercase() && after_lower_or_digit)
+                || (current.is_lowercase()
+                    && previous.is_uppercase()
+                    && index >= 2
+                    && chars[index - 2].is_uppercase())
+        }
+    }
+}
+
+fn path_words(chars: &[char], rule: SplitRule) -> Vec<String> {
     let mut words = Vec::new();
     let mut current = String::new();
-    let mut previous_lower_or_digit = false;
-    for c in path.chars() {
+    for (index, &c) in chars.iter().enumerate() {
         if !c.is_alphanumeric() {
             push_word(&mut words, &mut current);
-            previous_lower_or_digit = false;
             continue;
         }
-        if c.is_uppercase() && previous_lower_or_digit {
+        if starts_word(chars, index, rule) {
             push_word(&mut words, &mut current);
         }
         current.extend(c.to_lowercase());
-        previous_lower_or_digit = c.is_lowercase() || c.is_numeric();
     }
     push_word(&mut words, &mut current);
     words
@@ -219,6 +248,14 @@ mod tests {
     fn risky_words_match_whole_path_words_only() {
         assert_eq!(rate(&[("docs/author.md", Some(1))]), Complexity::Low);
         assert_eq!(rate(&[("src/tokenizer.rs", Some(1))]), Complexity::Low);
+        for path in [
+            "src/AUTHOR.md",
+            "src/Authority.ts",
+            "src/TOKENIZER.rs",
+            "src/URLs.ts",
+        ] {
+            assert_eq!(rate(&[(path, Some(1))]), Complexity::Low, "{path}");
+        }
         assert_eq!(
             rate(&[("src/auth_service.rs", Some(1))]),
             Complexity::Medium
@@ -228,6 +265,15 @@ mod tests {
             "src/services/AuthService.ts",
             "src/UserTokenStore.java",
             "src/AuthContext.tsx",
+            "src/APIToken.ts",
+            "src/JWTSecretStore.ts",
+            "src/AUTHService.ts",
+            "src/ABCtoken.rs",
+            "src/OAuthToken.ts",
+            "src/AUTH.ts",
+            "src/2FAToken.ts",
+            "src/TOKEN_STORE.ts",
+            "src/V2Auth.ts",
         ] {
             assert_eq!(rate(&[(path, Some(1))]), Complexity::Medium, "{path}");
         }
