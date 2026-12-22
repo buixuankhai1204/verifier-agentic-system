@@ -2703,7 +2703,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_ids_and_findings_that_share_no_place_are_never_joined() {
+    async fn unknown_ids_are_ignored_and_findings_that_share_no_place_are_never_joined() {
         let model = merging(
             vec![suspect("a"), suspect("b"), suspect("c"), suspect("d")],
             vec![
@@ -2712,13 +2712,22 @@ mod tests {
                 judged(3, vec![at("cause", 2)]),
                 judged(4, vec![at("cause", 2)]),
             ],
-            grouping(json!([[99, 2, 3], [0], [], [4, 77]])),
+            grouping(json!([[2, 3], [99, 1, 2], [0], [], [4, 77]])),
         );
 
         let outcome = joined(&model).await;
 
-        assert_eq!(outcome.findings.len(), 4);
-        assert!(outcome.rejected.is_empty());
+        let kept: Vec<&str> = outcome
+            .findings
+            .iter()
+            .filter_map(|finding| finding.body.lines().next())
+            .collect();
+        assert_eq!(
+            kept,
+            ["I see problem 1.", "I see problem 3.", "I see problem 4."]
+        );
+        assert_eq!(outcome.rejected.len(), 1);
+        assert_eq!(outcome.rejected[0].candidate.body, "b");
     }
 
     #[tokio::test]
