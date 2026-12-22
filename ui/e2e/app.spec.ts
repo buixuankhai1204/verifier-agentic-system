@@ -19,7 +19,7 @@ test('the window renders under the shell policy without remote requests', async 
 
   const response = await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Jarvis' })).toBeVisible();
-  await expect(page.getByText('No repository is watched yet.')).toBeVisible();
+  await expect(page.getByText('No review yet.')).toBeVisible();
 
   expect(response?.headers()['content-security-policy']).toContain("default-src 'none'");
   expect(remote).toEqual([]);

@@ -1,6 +1,7 @@
 import { useCallback, useId, useRef, useState } from 'react';
-import { done, failed, LoadFailed, Status, type Outcome } from '../settings/Status';
-import { useLoaded } from '../settings/useLoaded';
+import { done, failed, Status, type Outcome } from '../ui/Status';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { useLoaded } from '../ui/useLoaded';
 import {
   allFindings,
   postReview,
@@ -202,7 +203,7 @@ function Details({ review, drafting, focusToggle }: DetailsProps) {
       {review.summary ? <p className="text">{review.summary}</p> : null}
       {loaded.status === 'loading' ? <p>Loading comments…</p> : null}
       {loaded.status === 'failed' ? (
-        <LoadFailed
+        <ErrorRetry
           reason={loaded.reason}
           retry={() => {
             retry();

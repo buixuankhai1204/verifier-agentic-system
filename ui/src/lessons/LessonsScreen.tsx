@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { listRepositories, type Page, type Repository } from '../settings/api';
-import { LoadFailed } from '../settings/Status';
-import { useLoaded } from '../settings/useLoaded';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { useLoaded } from '../ui/useLoaded';
 import type { LessonStatus } from './api';
 import { LessonList } from './LessonList';
 import { Pages } from './Pages';
@@ -41,7 +41,7 @@ function ByRepository() {
     return <p>Loading repositories…</p>;
   }
   if (loaded.status === 'failed') {
-    return <LoadFailed reason={loaded.reason} retry={retry} />;
+    return <ErrorRetry reason={loaded.reason} retry={retry} />;
   }
   if (loaded.value.total === 0) {
     return <p className="muted">Watch a repository to collect lessons about it.</p>;

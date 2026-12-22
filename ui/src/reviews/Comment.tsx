@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { failed, Status, type Outcome } from '../settings/Status';
+import { failed, Status, type Outcome } from '../ui/Status';
 import { editComment, removeComment, type Finding, type Severity } from './api';
 
 const severityNames: Record<Severity, string> = {

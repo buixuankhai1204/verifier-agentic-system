@@ -1,0 +1,56 @@
+import { useRef, useState } from 'react';
+import { LessonsScreen } from '../lessons/LessonsScreen';
+import { Reviews } from '../reviews/Reviews';
+import { SettingsScreen } from '../settings/SettingsScreen';
+import './shell.css';
+
+const views = [
+  { id: 'reviews', label: 'Reviews' },
+  { id: 'lessons', label: 'Lessons' },
+  { id: 'settings', label: 'Settings' },
+] as const;
+
+type ViewId = (typeof views)[number]['id'];
+
+function Current({ view }: { view: ViewId }) {
+  if (view === 'lessons') return <LessonsScreen />;
+  if (view === 'settings') return <SettingsScreen />;
+  return <Reviews />;
+}
+
+export function Shell() {
+  const [view, setView] = useState<ViewId>('reviews');
+  const main = useRef<HTMLElement>(null);
+
+  function open(next: ViewId) {
+    setView(next);
+    main.current?.focus();
+  }
+
+  return (
+    <div className="shell">
+      <header className="shell-bar">
+        <h1>Jarvis</h1>
+        <nav aria-label="Views">
+          <ul>
+            {views.map(({ id, label }) => (
+              <li key={id}>
+                <button
+                  type="button"
+                  className="shell-link"
+                  aria-current={view === id ? 'page' : undefined}
+                  onClick={() => open(id)}
+                >
+                  {label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </header>
+      <main ref={main} tabIndex={-1}>
+        <Current view={view} />
+      </main>
+    </div>
+  );
+}

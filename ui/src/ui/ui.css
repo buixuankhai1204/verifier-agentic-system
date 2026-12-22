@@ -1,0 +1,128 @@
+:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.ui-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ui-button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ui-button.secondary {
+  background: var(--color-surface);
+  color: var(--color-accent);
+}
+
+.ui-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ui-field {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ui-field input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.ui-hint {
+  margin: 0;
+  color: var(--color-muted);
+}
+
+.ui-chip {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 0.875rem;
+}
+
+.ui-chip-success {
+  border-color: var(--color-success);
+  color: var(--color-success);
+}
+
+.ui-chip-danger {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.ui-card {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.ui-skeleton {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ui-skeleton-line {
+  display: block;
+  height: 1rem;
+  border-radius: var(--radius);
+  background: var(--color-border);
+  opacity: 0.6;
+}
+
+.ui-empty {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius);
+}
+
+.ui-empty p {
+  margin: 0;
+}
+
+.ui-error {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.ui-toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.ui-toast-success {
+  border-color: var(--color-success);
+}
+
+.ui-toast-danger {
+  border-color: var(--color-danger);
+}

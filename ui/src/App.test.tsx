@@ -1,22 +1,47 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { App } from './App';
 import { answer } from './settings/testing';
 
-test('the window shows the reviews, settings and lessons sections in its main region', async () => {
+test('reviews is the default view and the navigation marks it as current', async () => {
   answer();
 
   render(<App />);
 
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+  expect(within(nav).getByRole('button', { name: 'Reviews' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  expect(within(nav).getByRole('button', { name: 'Settings' })).not.toHaveAttribute('aria-current');
+  expect(await screen.findByRole('heading', { level: 2, name: 'Reviews' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { level: 2, name: 'Tokens' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { level: 2, name: 'Lessons' })).not.toBeInTheDocument();
+});
+
+test('settings and lessons open from the navigation and mark the current view', async () => {
+  answer();
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
   expect(await screen.findByText('No repository is watched yet.')).toBeInTheDocument();
-  const main = screen.getByRole('main');
-  for (const name of [
-    'Reviews',
-    'Tokens',
-    'Watched repositories',
-    'Review preferences',
-    'Lessons',
-  ]) {
-    expect(main).toContainElement(screen.getByRole('heading', { level: 2, name }));
+  for (const name of ['Tokens', 'Watched repositories', 'Review preferences']) {
+    expect(screen.getByRole('main')).toContainElement(
+      screen.getByRole('heading', { level: 2, name }),
+    );
   }
+  expect(within(nav).getByRole('button', { name: 'Settings' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  expect(screen.queryByRole('heading', { level: 2, name: 'Reviews' })).not.toBeInTheDocument();
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
+  expect(await screen.findByRole('heading', { level: 2, name: 'Lessons' })).toBeInTheDocument();
+  expect(within(nav).getByRole('button', { name: 'Lessons' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  expect(within(nav).getByRole('button', { name: 'Settings' })).not.toHaveAttribute('aria-current');
 });

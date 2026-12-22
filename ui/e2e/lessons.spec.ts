@@ -10,6 +10,10 @@ async function open(page: Page, responses: IpcResponses) {
     ...responses,
   });
   await page.goto('/');
+  await page
+    .getByRole('navigation', { name: 'Views' })
+    .getByRole('button', { name: 'Lessons' })
+    .click();
   await page.getByRole('button', { name: 'Show lessons' }).click();
 }
 

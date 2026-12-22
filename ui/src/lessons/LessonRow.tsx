@@ -1,5 +1,5 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
-import { failed, Status, type Outcome } from '../settings/Status';
+import { failed, Status, type Outcome } from '../ui/Status';
 import {
   acceptLesson,
   deleteLesson,

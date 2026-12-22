@@ -1,7 +1,10 @@
 import { useCallback, useRef, useState, type SyntheticEvent } from 'react';
 import { addRepository, listRepositories, updateRepository, type Repository } from './api';
-import { done, failed, LoadFailed, Status, type Outcome } from './Status';
-import { useLoaded } from './useLoaded';
+import { done, failed, Status, type Outcome } from '../ui/Status';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { EmptyState } from '../ui/EmptyState';
+import { Skeleton } from '../ui/Skeleton';
+import { useLoaded } from '../ui/useLoaded';
 
 export function Repositories() {
   const [page, setPage] = useState(1);
@@ -20,10 +23,10 @@ export function Repositories() {
         Watched repositories
       </h2>
       <AddRepository added={reload} />
-      {loaded.status === 'loading' ? <p>Loading repositories…</p> : null}
-      {loaded.status === 'failed' ? <LoadFailed reason={loaded.reason} retry={retry} /> : null}
+      {loaded.status === 'loading' ? <Skeleton label="Loading repositories…" /> : null}
+      {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' && loaded.value.total === 0 ? (
-        <p className="muted">No repository is watched yet.</p>
+        <EmptyState message="No repository is watched yet." />
       ) : null}
       {loaded.status === 'ready' && loaded.value.total > 0 ? (
         <>

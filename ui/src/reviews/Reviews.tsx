@@ -1,6 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
-import { LoadFailed } from '../settings/Status';
-import { useLoaded } from '../settings/useLoaded';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { EmptyState } from '../ui/EmptyState';
+import { Skeleton } from '../ui/Skeleton';
+import { useLoaded } from '../ui/useLoaded';
 import { listReviews } from './api';
 import { ReviewCard } from './ReviewCard';
 import { Scanning } from './Scanning';
@@ -24,9 +26,9 @@ export function Reviews() {
         <h2 id="reviews-heading" ref={heading} tabIndex={-1}>
           Reviews
         </h2>
-        {loaded.status === 'loading' ? <p>Loading reviews…</p> : null}
+        {loaded.status === 'loading' ? <Skeleton label="Loading reviews…" /> : null}
         {loaded.status === 'failed' ? (
-          <LoadFailed
+          <ErrorRetry
             reason={loaded.reason}
             retry={() => {
               retry();
@@ -41,7 +43,7 @@ export function Reviews() {
                 Refresh reviews
               </button>
             </div>
-            {loaded.value.total === 0 ? <p className="muted">No review yet.</p> : null}
+            {loaded.value.total === 0 ? <EmptyState message="No review yet." /> : null}
             <ul className="cards">
               {loaded.value.items.map((review) => (
                 <ReviewCard key={review.id} review={review} changed={reload} />
