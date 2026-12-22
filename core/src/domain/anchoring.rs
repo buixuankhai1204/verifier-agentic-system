@@ -254,6 +254,52 @@ pub(super) fn hunk_start(header: &str) -> Option<(u32, u32)> {
     Some((start('-')?, start('+')?))
 }
 
+pub fn place_of(location: &Location, trail: &[TrailStep]) -> String {
+    let checked = trail.is_empty()
+        || trail.iter().any(|step| {
+            step.checked
+                && step.path == location.path
+                && step.line == location.line
+                && step.side == location.side
+        });
+    let path = inside_code_span(&location.path);
+    if checked {
+        format!("`{path}:{}`", location.line)
+    } else {
+        format!("`{path}`")
+    }
+}
+
+pub fn with_flow(entry: String, trail: &[TrailStep]) -> String {
+    let places: Vec<String> = trail
+        .iter()
+        .filter(|step| step.checked)
+        .zip(1..)
+        .map(|(step, number)| {
+            let role = match step.role {
+                TrailRole::Cause => "cause",
+                TrailRole::Through => "through",
+                TrailRole::Breaks => "breaks",
+                TrailRole::Fix => "fix",
+            };
+            let path = inside_code_span(&step.path);
+            let removed = match step.side {
+                DiffSide::Left => " (removed line)",
+                DiffSide::Right => "",
+            };
+            format!("{number}. {role}: `{path}:{}`{removed}", step.line)
+        })
+        .collect();
+    if places.len() < 2 {
+        return entry;
+    }
+    format!("{}\n\nFlow:\n\n{}", close_fence(&entry), places.join("\n"))
+}
+
+fn inside_code_span(path: &str) -> String {
+    path.replace(|c: char| c == '`' || c.is_control(), "'")
+}
+
 pub fn clean_text(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
     loop {
@@ -323,18 +369,72 @@ fn opening_fence(line: &str) -> Option<&str> {
 }
 
 pub fn close_fence(text: &str) -> String {
-    let mut open: Option<&str> = None;
+    let mut open: Option<(&str, usize)> = None;
+    let mut items: Vec<usize> = Vec::new();
     for line in text.lines() {
-        match open {
-            Some(marker) if closes(line, marker) => open = None,
-            Some(_) => {}
-            None => open = fence_run(outdented(line)),
+        let width = line.len() - line.trim_start_matches(' ').len();
+        let blank = line.trim().is_empty();
+        if let Some((marker, indent)) = open {
+            if blank || width >= indent {
+                if closes(&line[indent.min(width)..], marker) {
+                    open = None;
+                }
+                continue;
+            }
+            open = None;
         }
+        if blank {
+            continue;
+        }
+        items.retain(|&item| item <= width);
+        let mut column = items.last().copied().unwrap_or(0);
+        while let Some(item) = line.get(column..).and_then(list_item_width) {
+            column += item;
+            items.push(column);
+        }
+        let inside = items.last().copied().unwrap_or(0);
+        open = line
+            .get(column..)
+            .and_then(|content| fence_run(outdented(content)))
+            .map(|marker| (marker, inside));
     }
     match open {
-        Some(marker) => format!("{}\n{marker}", text.trim_end_matches('\n')),
-        None => text.to_owned(),
+        Some((marker, 0)) => format!("{}\n{marker}", text.trim_end_matches('\n')),
+        _ => text.to_owned(),
     }
+}
+
+fn list_item_width(line: &str) -> Option<usize> {
+    let item = outdented(line);
+    if is_thematic_break(item) {
+        return None;
+    }
+    let digits = item.len() - item.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let delimiters: &[char] = match digits {
+        0 => &['-', '+', '*'],
+        1..=9 => &['.', ')'],
+        _ => return None,
+    };
+    let after = item[digits..].strip_prefix(delimiters)?;
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    let padding = match spaces {
+        0 if !after.is_empty() => return None,
+        1..=4 => spaces,
+        _ => 1,
+    };
+    Some(line.len() - after.len() + padding)
+}
+
+fn is_thematic_break(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    let Some(mark @ ('-' | '*')) = marks.next() else {
+        return false;
+    };
+    let mut count = 1;
+    marks.all(|c| {
+        count += 1;
+        c == mark
+    }) && count >= 3
 }
 
 fn outdented(line: &str) -> &str {
@@ -479,6 +579,80 @@ mod tests {
         anchor(vec![moved], &files(), &[]).findings[0].placement
     }
 
+    fn place_at(role: TrailRole, path: &str, line: u32, checked: bool) -> TrailStep {
+        TrailStep {
+            role,
+            path: path.to_owned(),
+            line,
+            side: DiffSide::Right,
+            checked,
+        }
+    }
+
+    #[test]
+    fn two_or_more_checked_places_are_listed_in_the_order_of_the_flow() {
+        let mut removed = place_at(TrailRole::Through, "src/b.rs", 7, true);
+        removed.side = DiffSide::Left;
+        let trail = [
+            place_at(TrailRole::Cause, "src/a.rs", 11, true),
+            removed,
+            place_at(TrailRole::Through, "src/invented.rs", 2, false),
+            place_at(TrailRole::Breaks, "src/c.rs", 3, true),
+            place_at(TrailRole::Fix, "src/d.rs", 40, true),
+        ];
+
+        assert_eq!(
+            with_flow("This panics.".to_owned(), &trail),
+            "This panics.\n\nFlow:\n\n1. cause: `src/a.rs:11`\n\
+             2. through: `src/b.rs:7` (removed line)\n\
+             3. breaks: `src/c.rs:3`\n4. fix: `src/d.rs:40`"
+        );
+    }
+
+    #[test]
+    fn fewer_than_two_checked_places_leave_the_entry_as_it_was() {
+        let entry = "Open:\n```".to_owned();
+        let one = [
+            place_at(TrailRole::Cause, "src/a.rs", 11, true),
+            place_at(TrailRole::Fix, "src/d.rs", 40, false),
+        ];
+
+        for trail in [&one[..], &[]] {
+            assert_eq!(with_flow(entry.clone(), trail), entry);
+        }
+    }
+
+    #[test]
+    fn a_hostile_path_stays_inside_its_list_item_and_an_open_fence_ends_before_the_list() {
+        let trail = [
+            place_at(TrailRole::Cause, "a`b\n\n@team ![x](u)\r<img>", 1, true),
+            place_at(TrailRole::Fix, "src/d.rs", 2, true),
+        ];
+
+        let listed = clean_text(&with_flow("Open:\n```\ncode".to_owned(), &trail));
+
+        assert_eq!(
+            listed,
+            "Open:\n```\ncode\n```\n\nFlow:\n\n\
+             1. cause: `a'b''@team ![x](u)'<img>:1`\n2. fix: `src/d.rs:2`"
+        );
+    }
+
+    #[test]
+    fn a_location_no_place_confirms_is_named_without_its_line() {
+        let location = Location {
+            path: "src/a.rs".to_owned(),
+            line: 11,
+            side: DiffSide::Right,
+        };
+        let unchecked = [place_at(TrailRole::Cause, "src/a.rs", 11, false)];
+        let checked = [place_at(TrailRole::Cause, "src/a.rs", 11, true)];
+
+        assert_eq!(place_of(&location, &unchecked), "`src/a.rs`");
+        assert_eq!(place_of(&location, &checked), "`src/a.rs:11`");
+        assert_eq!(place_of(&location, &[]), "`src/a.rs:11`");
+    }
+
     #[test]
     fn a_fence_closed_with_up_to_three_spaces_leaves_the_text_after_it_cleaned() {
         for indent in ["", " ", "  ", "   "] {
@@ -505,6 +679,48 @@ mod tests {
             "plain",
         ] {
             assert_eq!(close_fence(complete), complete);
+        }
+    }
+
+    #[test]
+    fn a_fence_inside_a_list_item_gets_no_bare_closing_line() {
+        for contained in [
+            "1. ```\n   code\n   ```",
+            "- ```\n  code\n  ```",
+            "1. ```\n   code",
+            "- ```\n\n  code",
+            "- - ```\n    code\n    ```",
+            "10. item\n\n    ```\n    code\n    ```",
+        ] {
+            assert_eq!(close_fence(contained), contained);
+        }
+        for (open, closed) in [
+            ("- - -\n  ```\ncode", "- - -\n  ```\ncode\n```"),
+            (
+                "- item\n\n  ```\n  code\n```",
+                "- item\n\n  ```\n  code\n```\n```",
+            ),
+            (
+                "1. ```\n   code\n   ```\n```\nmore",
+                "1. ```\n   code\n   ```\n```\nmore\n```",
+            ),
+        ] {
+            assert_eq!(close_fence(open), closed);
+        }
+    }
+
+    #[test]
+    fn the_flow_follows_a_comment_with_a_fence_in_a_list_item() {
+        let trail = [
+            place_at(TrailRole::Cause, "src/a.rs", 1, true),
+            place_at(TrailRole::Fix, "src/d.rs", 2, true),
+        ];
+
+        for entry in ["1. ```\n   code\n   ```", "- ```\n  code\n  ```"] {
+            assert_eq!(
+                with_flow(entry.to_owned(), &trail),
+                format!("{entry}\n\nFlow:\n\n1. cause: `src/a.rs:1`\n2. fix: `src/d.rs:2`")
+            );
         }
     }
 

@@ -5,7 +5,9 @@ use std::time::Duration;
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
-use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text, close_fence};
+use crate::domain::anchoring::{
+    DroppedCandidate, PlacedFinding, clean_text, close_fence, place_of, with_flow,
+};
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::complexity::{Complexity, FileChange};
 use crate::domain::finding::{Finding, Placement, Verdict};
@@ -551,17 +553,13 @@ pub fn summary_of(findings: &[Finding]) -> String {
             let place = finding
                 .location
                 .as_ref()
-                .map(|location| {
-                    let path = location
-                        .path
-                        .replace(|c: char| c == '`' || c.is_control(), "'");
-                    format!(" `{path}:{}`", location.line)
-                })
+                .map(|location| format!(" {}", place_of(location, &finding.trail)))
                 .unwrap_or_default();
-            close_fence(&clean_text(&format!(
+            let entry = close_fence(&clean_text(&format!(
                 "**{severity}**{place}\n\n{}",
                 finding.body
-            )))
+            )));
+            with_flow(entry, &finding.trail)
         })
         .collect();
     clean_text(&entries.join("\n\n"))
@@ -1272,7 +1270,7 @@ mod tests {
                 "places named by the model that could not be checked against the code: 1",
             ]
         );
-        assert!(state.summary.starts_with("**blocker** `src/a.rs:40`\n\n"));
+        assert!(state.summary.starts_with("**blocker** `src/a.rs`\n\n"));
         assert!(state.summary.contains("This loses the total."));
         assert!(!state.summary.contains("This panics."));
 
