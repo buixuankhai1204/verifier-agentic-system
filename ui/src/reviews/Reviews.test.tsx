@@ -369,3 +369,24 @@ test('an empty list tells the user how reviews start', async () => {
 
   expect(await screen.findByText(/Watch a repository in Settings/)).toBeInTheDocument();
 });
+
+test('a routed review shows its level and the model it was routed to', async () => {
+  answer({
+    list_reviews: () => page([review({ complexity: 'high', routedModel: 'claude-opus-5' })]),
+  });
+  render(<Reviews />);
+
+  const routing = await screen.findByLabelText('Routing');
+
+  expect(routing).toHaveTextContent('Large pull request');
+  expect(routing).toHaveTextContent('Routed to claude-opus-5');
+});
+
+test('a review without a level or model shows no routing badges', async () => {
+  answer({ list_reviews: () => page([review({ complexity: null, routedModel: null })]) });
+  render(<Reviews />);
+
+  await screen.findByRole('article');
+
+  expect(screen.queryByLabelText('Routing')).not.toBeInTheDocument();
+});

@@ -273,3 +273,36 @@ for (const scheme of ['light', 'dark'] as const) {
     });
   });
 }
+
+const routed = {
+  ...emptySettings.preferences,
+  smartRouting: true,
+  modelLow: 'claude-haiku-5',
+  modelHigh: 'claude-opus-5',
+};
+
+test('routing is on with its three models', async ({ page }) => {
+  await open(page, { preferences: routed });
+
+  const routing = page.getByRole('group', { name: 'Routing by pull request size' });
+  await expect(routing.getByLabel('Route by pull request size')).toBeChecked();
+  await expect(routing.getByLabel('Small pull requests use')).toHaveValue('claude-haiku-5');
+  await expect(routing.getByLabel('Large pull requests use')).toHaveValue('claude-opus-5');
+  await toTop(routing);
+  await capture(page, 'settings-routing-on');
+});
+
+test('routing on with a blank model is refused with its reason', async ({ page }) => {
+  await open(page, { preferences: { ...routed, modelHigh: '' }, save_preferences: null });
+
+  await page.getByRole('button', { name: 'Save preferences' }).click();
+
+  const routing = page.getByRole('group', { name: 'Routing by pull request size' });
+  await expect(routing.getByLabel('Large pull requests use')).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  );
+  await expect(routing.getByText('Name a model, or switch routing off.')).toBeVisible();
+  await toTop(routing);
+  await capture(page, 'settings-routing-blank-model');
+});
