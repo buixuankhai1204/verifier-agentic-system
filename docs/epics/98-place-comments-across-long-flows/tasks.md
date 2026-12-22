@@ -6,15 +6,15 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
-| T1 | Store the places of a finding | pr-reviewer | migration | — | 1 | M | security-reviewer | |
-| T2 | Score where a comment lands | pr-reviewer | feature | — | 1 | S | — | |
-| T3 | Add eval cases whose flow crosses many files | pr-reviewer | feature | T2 | 2 | M | — | |
-| T4 | Number diff lines and locate a quoted line | pr-reviewer | feature | — | 1 | S | security-reviewer | |
-| T5 | Check the places the model names | pr-reviewer | feature | T1, T3, T4 | 3 | M | security-reviewer | |
-| T6 | Anchor on the cause and keep the flow | pr-reviewer | feature | T2, T5 | 4 | M | security-reviewer | |
-| T7 | Give one problem one comment | pr-reviewer | feature | T6 | 5 | M | security-reviewer | |
-| T8 | Write the flow into the posted review | pr-reviewer | feature | T6 | 5 | S | security-reviewer | |
-| T9 | Show the flow with each finding | pr-reviewer | ui | T6 | 5 | M | — | |
+| T1 | Store the places of a finding | pr-reviewer | migration | — | 1 | M | security-reviewer | #100 |
+| T2 | Score where a comment lands | pr-reviewer | feature | — | 1 | S | — | #101 |
+| T3 | Add eval cases whose flow crosses many files | pr-reviewer | feature | T2 | 2 | M | — | #102 |
+| T4 | Number diff lines and locate a quoted line | pr-reviewer | feature | — | 1 | S | security-reviewer | #103 |
+| T5 | Check the places the model names | pr-reviewer | feature | T1, T3, T4 | 3 | M | security-reviewer | #104 |
+| T6 | Anchor on the cause and keep the flow | pr-reviewer | feature | T2, T5 | 4 | M | security-reviewer | #105 |
+| T7 | Give one problem one comment | pr-reviewer | feature | T6 | 5 | M | security-reviewer | #106 |
+| T8 | Write the flow into the posted review | pr-reviewer | feature | T6 | 5 | S | security-reviewer | #107 |
+| T9 | Show the flow with each finding | pr-reviewer | ui | T6 | 5 | M | — | #108 |
 
 Kinds: `migration`, `feature`, `adapter`, `job`, `ui`, `infra`, `docs`.
 Every task also gets the `verifier` and `code-reviewer`, and the `diagram-conformance-reviewer`
