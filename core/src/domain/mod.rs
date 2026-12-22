@@ -1,6 +1,7 @@
 pub mod anchoring;
 pub mod budget;
 pub mod checks;
+pub mod complexity;
 pub mod finding;
 pub mod lesson;
 pub mod pagination;
