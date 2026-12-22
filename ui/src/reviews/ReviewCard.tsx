@@ -1,7 +1,14 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Chip } from '../ui/Chip';
 import { done, failed, Status, type Outcome } from '../ui/Status';
-import { postReview, reviewNow, type ListedReview, type Review, type ReviewStatus } from './api';
+import {
+  postReview,
+  reviewNow,
+  type Complexity,
+  type ListedReview,
+  type Review,
+  type ReviewStatus,
+} from './api';
 import { ageOf } from './age';
 import { ReviewDetail } from './ReviewDetail';
 
@@ -13,6 +20,12 @@ const statusNames: Record<ReviewStatus, string> = {
   posted: 'Posted',
   stale: 'Stale',
   failed: 'Failed',
+};
+
+const complexityNames: Record<Complexity, string> = {
+  low: 'Small pull request',
+  medium: 'Medium pull request',
+  high: 'Large pull request',
 };
 
 const hasDetails = (status: ReviewStatus) => status !== 'queued';
@@ -132,6 +145,12 @@ export function ReviewCard({ review, changed }: { review: ListedReview; changed:
           </time>
           <span>commit {shortSha(current.headSha)}</span>
         </p>
+        {current.complexity || current.routedModel ? (
+          <p className="review-meta muted" aria-label="Routing">
+            {current.complexity ? <Chip>{complexityNames[current.complexity]}</Chip> : null}
+            {current.routedModel ? <Chip>Routed to {current.routedModel}</Chip> : null}
+          </p>
+        ) : null}
         {why && why !== outcome?.text ? (
           <p className={current.status === 'failed' || draft ? 'danger' : undefined}>{why}</p>
         ) : null}
