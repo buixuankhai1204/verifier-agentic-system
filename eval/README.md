@@ -46,6 +46,11 @@ read the diff and the two reports.
 ## Read the report
 
 - **found**: a comment points into one of the planted places. **missed**: none does.
+- **on the cause**: of the found bugs in cases that name a `cause`, how many have the comment line
+  in one.
+- **names the fix**: of the found bugs in cases that name a `fix`, how many have the comment line,
+  or a checked place of its trail, in one. Removed-line places of a trail do not count, because
+  case places are head line numbers.
 - **false alarms**: every other comment, including a second one on the planted bug and every
   comment on a clean change.
 - **failed**: the review stopped. Its tokens count in the total, and it is neither found nor missed.
@@ -59,3 +64,8 @@ A match is by file and line only. Read the comment text to see that it names the
 Give the title and description an author would write, without naming the bug. `planted` lists the
 places a correct comment may point at, as line numbers in the head version. A clean case has
 neither `planted` nor `lens`.
+
+Three more lists are optional and take places in the same shape. `cause` is the changed lines that
+create the problem, `fix` is where the fix belongs, and `flow` is every place the problem passes
+through. Only a comment inside `planted` can find the bug, so list there each place a correct
+comment may sit on.
