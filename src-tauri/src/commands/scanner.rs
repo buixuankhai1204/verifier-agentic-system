@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
 use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_host::CodeHost;
@@ -14,15 +14,13 @@ use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
-    DrainQueue, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
+    DrainQueue, Next, ReadScanStatus, Recover, ReviewNow, Scan, ScanError, ScanState, Schedule,
 };
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::response::{ReviewResponse, ScanStatusResponse};
-
-const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub struct ScanPorts {
     pub providers: Arc<dyn AiProviders>,
@@ -39,11 +37,12 @@ pub struct ScanPorts {
 pub struct ScanFlows {
     recover: Recover,
     scan: Scan,
+    schedule: Schedule,
+    state: Arc<ScanState>,
     drain_queue: DrainQueue,
     review_now: ReviewNow,
     read_status: ReadScanStatus,
     queued: Notify,
-    #[allow(dead_code)]
     wake: Arc<Notify>,
 }
 
@@ -62,6 +61,11 @@ impl ScanFlows {
         } = ports;
         let state = Arc::new(ScanState::default());
         Self {
+            schedule: Schedule {
+                transactor: transactor.clone(),
+                store: store.clone(),
+            },
+            state: state.clone(),
             recover: Recover {
                 transactor: transactor.clone(),
                 store: store.clone(),
@@ -116,6 +120,14 @@ impl ScanFlows {
         }
     }
 
+    async fn wait(&self, wait: TimeDelta) {
+        let wait = wait.to_std().unwrap_or(Duration::ZERO);
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = self.wake.notified() => {}
+        }
+    }
+
     pub async fn recover(&self) -> Result<(), StoreError> {
         self.recover.run().await
     }
@@ -126,11 +138,24 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let flows = scanning.state::<ScanFlows>();
         loop {
-            if let Err(error) = flows.scan.run(Utc::now()).await {
-                tracing::error!(%error, "the scan could not run");
+            let now = Utc::now();
+            match flows
+                .schedule
+                .next(now, flows.state.last_started_at())
+                .await
+            {
+                Next::ScanNow => match flows.scan.run(now).await {
+                    Ok(()) => flows.queued.notify_one(),
+                    Err(ScanError::AlreadyScanning) => flows.wake.notified().await,
+                    Err(error) => {
+                        tracing::error!(%error, "the scan could not run");
+                        flows.queued.notify_one();
+                    }
+                },
+                Next::UntilWoken => flows.wake.notified().await,
+                Next::RetryIn(wait) => flows.wait(wait).await,
+                Next::At(due) => flows.wait(due - now).await,
             }
-            flows.queued.notify_one();
-            tokio::time::sleep(SCAN_INTERVAL).await;
         }
     });
     let working = app.clone();

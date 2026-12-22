@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
 use crate::domain::provider::ProviderKind;
-use crate::domain::repository::Repository;
+use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::{IllegalTransition, NewReview, Review, ReviewStatus};
 use crate::platform::port::code_host::{CodeHost, CodeHostError, PullRequest, RepoName};
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
@@ -23,6 +23,7 @@ const INTERRUPTED_POST: &str = "the app closed while the review was being posted
 #[derive(Default)]
 struct Progress {
     scanning: bool,
+    last_started_at: Option<DateTime<Utc>>,
     last_finished_at: Option<DateTime<Utc>>,
     errors: HashMap<Uuid, String>,
 }
@@ -35,6 +36,22 @@ impl ScanState {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn last_started_at(&self) -> Option<DateTime<Utc>> {
+        self.progress().last_started_at
+    }
+
+    pub fn claim(self: &Arc<Self>, now: DateTime<Utc>) -> Option<ScanClaim> {
+        let mut progress = self.progress();
+        if progress.scanning {
+            return None;
+        }
+        progress.scanning = true;
+        progress.last_started_at = Some(now);
+        Some(ScanClaim {
+            state: self.clone(),
+        })
+    }
+
     fn record(&self, repository_id: Uuid, error: Option<String>) {
         let mut progress = self.progress();
         match error {
@@ -42,6 +59,24 @@ impl ScanState {
             None => progress.errors.remove(&repository_id),
         };
     }
+}
+
+pub struct ScanClaim {
+    state: Arc<ScanState>,
+}
+
+impl Drop for ScanClaim {
+    fn drop(&mut self) {
+        self.state.progress().scanning = false;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScanError {
+    #[error("a scan is already running")]
+    AlreadyScanning,
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 pub struct Scan {
@@ -54,13 +89,11 @@ pub struct Scan {
 }
 
 impl Scan {
-    pub async fn run(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
-        self.state.progress().scanning = true;
+    pub async fn run(&self, now: DateTime<Utc>) -> Result<(), ScanError> {
+        let _claim = self.state.claim(now).ok_or(ScanError::AlreadyScanning)?;
         let scanned = self.every_repository(now).await;
-        let mut progress = self.state.progress();
-        progress.scanning = false;
-        progress.last_finished_at = Some(now);
-        scanned
+        self.state.progress().last_finished_at = Some(now);
+        Ok(scanned?)
     }
 
     async fn every_repository(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
@@ -196,6 +229,55 @@ impl Scan {
             }
         }
         reason
+    }
+}
+
+const RETRY_AFTER_UNREADABLE_SETTINGS: TimeDelta = TimeDelta::minutes(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    RetryIn(TimeDelta),
+    UntilWoken,
+    At(DateTime<Utc>),
+    ScanNow,
+}
+
+pub struct Schedule {
+    pub transactor: Arc<dyn Transactor>,
+    pub store: Arc<dyn Store>,
+}
+
+impl Schedule {
+    pub async fn next(&self, now: DateTime<Utc>, last_started_at: Option<DateTime<Utc>>) -> Next {
+        match self.read().await {
+            Ok(settings) => decide(&settings, now, last_started_at),
+            Err(error) => {
+                tracing::warn!(%error, "the scan settings could not be read");
+                Next::RetryIn(RETRY_AFTER_UNREADABLE_SETTINGS)
+            }
+        }
+    }
+
+    async fn read(&self) -> Result<Settings, StoreError> {
+        let mut tx = self.transactor.begin().await?;
+        let settings = self.store.settings(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(settings)
+    }
+}
+
+fn decide(settings: &Settings, now: DateTime<Utc>, last_started_at: Option<DateTime<Utc>>) -> Next {
+    if !settings.auto_scan {
+        return Next::UntilWoken;
+    }
+    let Some(last) = last_started_at else {
+        return Next::ScanNow;
+    };
+    let due = last + TimeDelta::minutes(i64::from(settings.scan_interval_minutes));
+    if due <= now {
+        Next::ScanNow
+    } else {
+        Next::At(due)
     }
 }
 
