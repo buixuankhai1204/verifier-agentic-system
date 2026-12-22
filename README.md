@@ -110,7 +110,7 @@ described in `eval/README.md`.
 
 ## Check the code in Docker
 
-Each worktree can run its checks in its own Compose project, so parallel agents share no toolchain,
+Each worktree runs its checks in its own Compose project, so parallel agents share no toolchain,
 cache, container or port:
 
 ```bash
@@ -119,12 +119,18 @@ scripts/check-in-docker.sh ui
 scripts/check-in-docker.sh down
 ```
 
-`rust` runs `cargo fmt`, clippy and the tests of `pr-reviewer-core`, as the CI core job does.
-`ui` runs `npm ci`, build, lint, format check, typecheck, unit tests and the Playwright e2e. The
-project name comes from the worktree folder and a hash of its path. `target`, the Cargo registry
-and `ui/node_modules` live in per-project volumes, and `down` removes them. The e2e server listens
-inside its own container, so nothing is published on the host. Screenshots are written to
-`evidence/` (ignored by git), or to `E2E_EVIDENCE_HOST_DIR`.
+The script always derives the project name from the worktree folder and a SHA-256 hash of its
+path. It copies the files git knows (tracked, plus new files that are not ignored) into a
+per-project volume, so containers never see ignored files such as `.env`, nor `.git`, and cannot
+change the working tree. Installs (`cargo fetch`, `npm ci --ignore-scripts`) run with network; the
+checks themselves run with `network_mode: none`. `target`, the Cargo home and `ui/node_modules` are
+per-project volumes, and `down` removes them. Images are pinned by digest (Rust stable image and
+Node 24, with Playwright 1.66.1 Chromium); update the digests on purpose.
+
+`rust` runs `cargo fmt`, clippy and the tests of `pr-reviewer-core`, as the CI core job does. `ui`
+runs build, lint, format check, typecheck, unit tests and the Playwright e2e. The only writable host
+path is `evidence/` in the worktree (git-ignored), which receives the e2e screenshots;
+`E2E_EVIDENCE_HOST_DIR` may point elsewhere inside the worktree.
 
 What stays on the host: the app (`src-tauri`, which needs the desktop webview), its SQLite file and
 the keychain, so `cargo test --workspace` and `cargo tauri dev` still run on the host. No token is
