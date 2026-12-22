@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod gemini;
 pub mod github;
 pub mod gitmirror;
 pub mod keychain;
