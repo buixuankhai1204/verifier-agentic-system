@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::domain::finding::{DiffSide, Location, Placement, Severity};
+use crate::domain::finding::{DiffSide, Location, Placement, Severity, TrailRole, TrailStep};
 
 const MAX_NITS: usize = 3;
 
@@ -69,10 +69,7 @@ pub fn anchor(
     files: &[FileDiff<'_>],
     discussion: &[DiscussionEntry<'_>],
 ) -> Anchoring {
-    let changed: HashMap<&str, ChangedLines> = files
-        .iter()
-        .filter_map(|file| Some((file.path, ChangedLines::parse(file.patch?))))
-        .collect();
+    let changed = changed_lines(files);
     let raised: Vec<(Option<&str>, String)> = discussion
         .iter()
         .map(|entry| (entry.path, comparable(&clean_text(entry.body))))
@@ -112,6 +109,39 @@ pub fn anchor(
         }
     }
     anchoring
+}
+
+pub fn trail_location(trail: &[TrailStep], files: &[FileDiff<'_>]) -> Option<Location> {
+    let changed = changed_lines(files);
+    let rank = |step: &&TrailStep| match step.role {
+        TrailRole::Cause => 0,
+        TrailRole::Fix => 1,
+        TrailRole::Breaks => 2,
+        TrailRole::Through => 3,
+    };
+    trail
+        .iter()
+        .filter(|step| {
+            step.checked
+                && changed
+                    .get(step.path.as_str())
+                    .is_some_and(|lines| lines.contains(step.line, step.side))
+        })
+        .min_by_key(rank)
+        .or_else(|| trail.iter().find(|step| step.checked))
+        .or_else(|| trail.first())
+        .map(|step| Location {
+            path: step.path.clone(),
+            line: step.line,
+            side: step.side,
+        })
+}
+
+fn changed_lines<'a>(files: &[FileDiff<'a>]) -> HashMap<&'a str, ChangedLines> {
+    files
+        .iter()
+        .filter_map(|file| Some((file.path, ChangedLines::parse(file.patch?))))
+        .collect()
 }
 
 fn cleaned(candidate: Candidate) -> Candidate {
@@ -188,16 +218,16 @@ impl ChangedLines {
             match line.chars().next() {
                 Some('+') => {
                     changed.added.insert(*new);
-                    *new += 1;
+                    *new = new.saturating_add(1);
                 }
                 Some('-') => {
                     changed.removed.insert(*old);
-                    *old += 1;
+                    *old = old.saturating_add(1);
                 }
                 Some('\\') => {}
                 _ => {
-                    *old += 1;
-                    *new += 1;
+                    *old = old.saturating_add(1);
+                    *new = new.saturating_add(1);
                 }
             }
         }
@@ -752,5 +782,49 @@ mod tests {
             split.left_out,
             ["huge: diff too large to review", "logo.png: no diff text"]
         );
+    }
+
+    fn step(role: TrailRole, line: u32, checked: bool) -> TrailStep {
+        TrailStep {
+            role,
+            path: "src/a.rs".to_owned(),
+            line,
+            side: DiffSide::Right,
+            checked,
+        }
+    }
+
+    #[test]
+    fn a_trail_is_located_on_a_checked_changed_place_then_a_checked_one_then_the_first() {
+        use TrailRole::{Breaks, Cause, Fix, Through};
+
+        let table = [
+            (vec![step(Through, 11, true), step(Breaks, 41, true)], 41),
+            (vec![step(Breaks, 41, true), step(Fix, 11, true)], 11),
+            (vec![step(Fix, 41, true), step(Cause, 11, true)], 11),
+            (vec![step(Cause, 11, true), step(Cause, 41, true)], 11),
+            (vec![step(Cause, 11, false), step(Through, 41, true)], 41),
+            (vec![step(Cause, 90, true), step(Through, 11, true)], 11),
+            (vec![step(Cause, 90, false), step(Through, 91, true)], 91),
+            (vec![step(Through, 90, false), step(Cause, 11, false)], 90),
+        ];
+        for (trail, line) in table {
+            let location = trail_location(&trail, &files()).unwrap();
+            assert_eq!(location.line, line, "{trail:?}");
+        }
+        assert_eq!(trail_location(&[], &files()), None);
+    }
+
+    #[test]
+    fn a_hunk_header_at_the_largest_number_does_not_overflow() {
+        let patch = "@@ -4294967295 +4294967295 @@\n-a\n+b\n c\n-d\n+e";
+        let files = [FileDiff {
+            path: "src/a.rs",
+            patch: Some(patch),
+        }];
+
+        let location = trail_location(&[step(TrailRole::Cause, u32::MAX, true)], &files);
+
+        assert_eq!(location.map(|location| location.line), Some(u32::MAX));
     }
 }
