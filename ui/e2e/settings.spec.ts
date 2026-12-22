@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { capture, inTurn, mockIpc, rejects, type IpcResponses } from './support/evidence';
+import { capture, inTurn, mockIpc, pending, rejects, type IpcResponses } from './support/evidence';
 import { emptySettings } from './support/settings';
 
 const watched = {
@@ -109,3 +109,83 @@ test('nothing scrolls sideways at 375 px', async ({ page }) => {
   );
   expect(overflow).toBe(0);
 });
+
+test('the repository list being read shows the placeholder', async ({ page }) => {
+  await open(page, { list_repositories: pending });
+
+  await expect(page.getByText('Loading repositories…')).toBeVisible();
+  await toTop(page.getByRole('heading', { name: 'Watched repositories' }));
+  await capture(page, 'repositories-loading');
+});
+
+test('an empty repository list names the next step', async ({ page }) => {
+  await open(page);
+
+  await expect(page.getByText('Enter the owner and name above to watch one.')).toBeVisible();
+  await toTop(page.getByRole('heading', { name: 'Watched repositories' }));
+  await capture(page, 'repositories-empty');
+});
+
+test('a repository list that cannot be read shows the reason and Try again', async ({ page }) => {
+  await open(page, { list_repositories: rejects('the database failed: busy') });
+
+  const region = page.getByRole('region', { name: 'Watched repositories' });
+  await expect(region.getByRole('alert')).toHaveText('the database failed: busy');
+  await expect(region.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await toTop(page.getByRole('heading', { name: 'Watched repositories' }));
+  await capture(page, 'repositories-error');
+});
+
+test('settings in light with a watched repository', async ({ page }) => {
+  await open(page, {
+    saved_tokens: { aiKey: true, githubToken: true },
+    list_repositories: { items: [watched], total: 1, page: 1, perPage: 20 },
+  });
+
+  const card = page.getByRole('form', { name: 'acme/web' });
+  await expect(card).toBeVisible();
+  await expect(card.getByText('Asks before posting')).toBeVisible();
+  await toTop(page.getByRole('heading', { name: 'Watched repositories' }));
+  await capture(page, 'settings-light');
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test.describe(`${scheme} at 900 px`, () => {
+    test.use({ colorScheme: scheme, viewport: { width: 900, height: 700 } });
+
+    test(`settings do not scroll sideways and show focus (${scheme})`, async ({ page }) => {
+      const long = { ...watched, name: 'a'.repeat(100) };
+      await open(page, {
+        list_repositories: { items: [long], total: 1, page: 1, perPage: 20 },
+      });
+      await expect(page.getByRole('form', { name: `acme/${long.name}` })).toBeVisible();
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBe(0);
+
+      const save = page.getByRole('button', { name: 'Save repository' });
+      await save.focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(save).toBeFocused();
+      const outline = await save.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { width: style.outlineWidth, style: style.outlineStyle, color: style.outlineColor };
+      });
+      expect(outline.style).not.toBe('none');
+      expect(outline.width).toBe('3px');
+      expect(outline.color).toBe(
+        await page.evaluate(() => {
+          const probe = document.createElement('span');
+          probe.style.color = 'var(--color-focus)';
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        }),
+      );
+    });
+  });
+}

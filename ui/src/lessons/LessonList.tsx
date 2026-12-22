@@ -1,7 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
 import type { Repository } from '../settings/api';
 import { done, Status, type Outcome } from '../ui/Status';
+import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
+import { Skeleton } from '../ui/Skeleton';
 import { useLoaded } from '../ui/useLoaded';
 import { listLessons, type LessonStatus } from './api';
 import { LessonRow } from './LessonRow';
@@ -51,10 +53,18 @@ export function LessonList({
         {repository.name}
       </h3>
       <Status outcome={outcome} />
-      {loaded.status === 'loading' ? <p>Loading lessons…</p> : null}
+      {loaded.status === 'loading' ? <Skeleton label="Loading lessons…" /> : null}
       {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' && loaded.value.total === 0 ? (
-        <p className="muted">No {status} lesson.</p>
+        <EmptyState
+          message={`No ${status} lesson.`}
+          action={
+            <p className="muted">
+              Lessons are proposed from what reviewers say on watched repositories. Choose another
+              status above to see the rest.
+            </p>
+          }
+        />
       ) : null}
       {loaded.status === 'ready' && loaded.value.total > 0 ? (
         <>

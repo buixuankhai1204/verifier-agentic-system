@@ -2,6 +2,10 @@ import { useCallback, useRef, useState, type SyntheticEvent } from 'react';
 import { addRepository, listRepositories, updateRepository, type Repository } from './api';
 import { notifySetupChanged } from '../onboarding/setupChanged';
 import { done, failed, Status, type Outcome } from '../ui/Status';
+import { Button } from '../ui/Button';
+import { Card } from '../ui/Card';
+import { Chip } from '../ui/Chip';
+import { Field } from '../ui/Field';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { EmptyState } from '../ui/EmptyState';
 import { Skeleton } from '../ui/Skeleton';
@@ -27,7 +31,10 @@ export function Repositories() {
       {loaded.status === 'loading' ? <Skeleton label="Loading repositories…" /> : null}
       {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' && loaded.value.total === 0 ? (
-        <EmptyState message="No repository is watched yet." />
+        <EmptyState
+          message="No repository is watched yet."
+          action={<p className="muted">Enter the owner and name above to watch one.</p>}
+        />
       ) : null}
       {loaded.status === 'ready' && loaded.value.total > 0 ? (
         <>
@@ -38,27 +45,25 @@ export function Repositories() {
           </ul>
           {loaded.value.total > loaded.value.perPage ? (
             <nav className="actions" aria-label="Repository pages">
-              <button
-                type="button"
-                className="secondary"
+              <Button
+                variant="secondary"
                 disabled={page === 1 || loaded.value.page !== page}
                 onClick={() => show(page - 1)}
               >
                 Previous page
-              </button>
+              </Button>
               <span>
                 Page {loaded.value.page} of {Math.ceil(loaded.value.total / loaded.value.perPage)}
               </span>
-              <button
-                type="button"
-                className="secondary"
+              <Button
+                variant="secondary"
                 disabled={
                   page * loaded.value.perPage >= loaded.value.total || loaded.value.page !== page
                 }
                 onClick={() => show(page + 1)}
               >
                 Next page
-              </button>
+              </Button>
             </nav>
           ) : null}
         </>
@@ -98,43 +103,39 @@ function AddRepository({ added }: { added: () => void }) {
 
   return (
     <form onSubmit={(event) => void submit(event)}>
-      <label>
-        Owner
-        <input
-          ref={first}
-          data-setup="repository"
-          required
-          readOnly={busy}
-          autoCapitalize="off"
-          spellCheck={false}
-          value={owner}
-          onChange={(event) => {
-            setOwner(event.target.value);
-            setOutcome(null);
-          }}
-        />
-      </label>
-      <label>
-        Repository
-        <input
-          required
-          readOnly={busy}
-          autoCapitalize="off"
-          spellCheck={false}
-          value={name}
-          onChange={(event) => {
-            setName(event.target.value);
-            setOutcome(null);
-          }}
-        />
-      </label>
+      <Field
+        label="Owner"
+        ref={first}
+        data-setup="repository"
+        required
+        readOnly={busy}
+        autoCapitalize="off"
+        spellCheck={false}
+        value={owner}
+        onChange={(event) => {
+          setOwner(event.target.value);
+          setOutcome(null);
+        }}
+      />
+      <Field
+        label="Repository"
+        required
+        readOnly={busy}
+        autoCapitalize="off"
+        spellCheck={false}
+        value={name}
+        onChange={(event) => {
+          setName(event.target.value);
+          setOutcome(null);
+        }}
+      />
       <p id="code-leaves" className="note">
         Watching a repository sends code from its pull requests to the AI provider you chose.
       </p>
       <div className="actions">
-        <button type="submit" disabled={busy} aria-describedby="code-leaves">
+        <Button type="submit" disabled={busy} aria-describedby="code-leaves">
           Watch repository
-        </button>
+        </Button>
       </div>
       <Status outcome={outcome} />
     </form>
@@ -169,11 +170,14 @@ function RepositoryRow({ repository }: { repository: Repository }) {
 
   return (
     <li>
-      <form aria-label={fullName} onSubmit={(event) => void submit(event)}>
-        <h3>{fullName}</h3>
-        <label>
-          Branch pattern
-          <input
+      <Card>
+        <form aria-label={fullName} onSubmit={(event) => void submit(event)}>
+          <h3>{fullName}</h3>
+          <Chip tone={edited.autoPost ? 'success' : 'neutral'}>
+            {edited.autoPost ? 'Posts without asking' : 'Asks before posting'}
+          </Chip>
+          <Field
+            label="Branch pattern"
             ref={pattern}
             required
             readOnly={busy}
@@ -181,23 +185,23 @@ function RepositoryRow({ repository }: { repository: Repository }) {
             value={edited.branchPattern}
             onChange={(event) => edit({ branchPattern: event.target.value })}
           />
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            disabled={busy}
-            checked={edited.autoPost}
-            onChange={(event) => edit({ autoPost: event.target.checked })}
-          />
-          Post reviews without asking me
-        </label>
-        <div className="actions">
-          <button type="submit" disabled={busy}>
-            Save repository
-          </button>
-        </div>
-        <Status outcome={outcome} />
-      </form>
+          <label className="check">
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={edited.autoPost}
+              onChange={(event) => edit({ autoPost: event.target.checked })}
+            />
+            Post reviews without asking me
+          </label>
+          <div className="actions">
+            <Button type="submit" disabled={busy}>
+              Save repository
+            </Button>
+          </div>
+          <Status outcome={outcome} />
+        </form>
+      </Card>
     </li>
   );
 }

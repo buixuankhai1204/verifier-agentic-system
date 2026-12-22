@@ -79,9 +79,10 @@
 
 .settings .repositories form {
   margin: 0;
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+}
+
+.settings .repositories .ui-chip {
+  justify-self: start;
 }
 
 .settings .muted {
