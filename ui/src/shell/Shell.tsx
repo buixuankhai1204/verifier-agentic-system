@@ -12,12 +12,6 @@ const views = [
 
 type ViewId = (typeof views)[number]['id'];
 
-function Current({ view }: { view: ViewId }) {
-  if (view === 'lessons') return <LessonsScreen />;
-  if (view === 'settings') return <SettingsScreen />;
-  return <Reviews />;
-}
-
 export function Shell() {
   const [view, setView] = useState<ViewId>('reviews');
   const main = useRef<HTMLElement>(null);
@@ -49,7 +43,15 @@ export function Shell() {
         </nav>
       </header>
       <main ref={main} tabIndex={-1}>
-        <Current view={view} />
+        <div hidden={view !== 'reviews'}>
+          <Reviews />
+        </div>
+        <div hidden={view !== 'lessons'}>
+          <LessonsScreen />
+        </div>
+        <div hidden={view !== 'settings'}>
+          <SettingsScreen />
+        </div>
       </main>
     </div>
   );

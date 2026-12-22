@@ -45,3 +45,17 @@ test('settings and lessons open from the navigation and mark the current view', 
   );
   expect(within(nav).getByRole('button', { name: 'Settings' })).not.toHaveAttribute('aria-current');
 });
+
+test('a draft typed in settings survives a visit to lessons and back', async () => {
+  answer();
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+  fireEvent.change(await screen.findByLabelText('AI key'), { target: { value: 'draft-key' } });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
+  expect(screen.getByLabelText('AI key')).not.toBeVisible();
+  fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+
+  expect(screen.getByLabelText('AI key')).toHaveValue('draft-key');
+});
