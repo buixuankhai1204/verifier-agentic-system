@@ -82,12 +82,19 @@ fn is_github_name(text: &str, longest: usize, punctuation: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
 }
 
+pub const DEFAULT_SCAN_INTERVAL_MINUTES: u32 = 5;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub provider: ProviderKind,
     pub model: String,
     pub token_budget: u64,
     pub daily_review_limit: u32,
+    pub scan_interval_minutes: u32,
+    pub auto_scan: bool,
+    pub smart_routing: bool,
+    pub model_low: String,
+    pub model_high: String,
 }
 
 impl Settings {
@@ -114,6 +121,11 @@ impl Settings {
             model: model.to_owned(),
             token_budget,
             daily_review_limit,
+            scan_interval_minutes: DEFAULT_SCAN_INTERVAL_MINUTES,
+            auto_scan: true,
+            smart_routing: false,
+            model_low: String::new(),
+            model_high: String::new(),
         })
     }
 }
@@ -132,6 +144,11 @@ impl Default for Settings {
             model: ProviderKind::default().default_model().to_owned(),
             token_budget: 1_500_000,
             daily_review_limit: 20,
+            scan_interval_minutes: DEFAULT_SCAN_INTERVAL_MINUTES,
+            auto_scan: true,
+            smart_routing: false,
+            model_low: String::new(),
+            model_high: String::new(),
         }
     }
 }
