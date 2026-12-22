@@ -35,7 +35,7 @@ const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn secret(kind: SecretKind) -> String {
     let name = match kind {
-        SecretKind::AiKey => "ai",
+        SecretKind::AiKey(_) => "ai",
         SecretKind::GithubToken => "host",
     };
     [name, "value", "under", "test"].join("-")

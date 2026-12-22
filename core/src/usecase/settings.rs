@@ -4,6 +4,7 @@ use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 use crate::domain::pagination::{Page, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{InvalidInput, Repository, Settings};
 use crate::platform::port::ai_provider::{AiProvider, KeyCheck};
 use crate::platform::port::code_host::{CodeHost, TokenCheck};
@@ -60,7 +61,7 @@ impl SaveToken {
 
     async fn check(&self, kind: SecretKind, token: &SecretString) -> Result<(), TokenError> {
         match kind {
-            SecretKind::AiKey => match self.ai.check_key(token).await {
+            SecretKind::AiKey(_) => match self.ai.check_key(token).await {
                 Ok(KeyCheck::Accepted) => Ok(()),
                 Ok(KeyCheck::Rejected(reason)) => Err(TokenError::Rejected(reason)),
                 Err(error) => Err(TokenError::Unchecked(error.to_string())),
@@ -97,7 +98,11 @@ pub struct ReadSavedTokens {
 impl ReadSavedTokens {
     pub async fn run(&self) -> Result<SavedTokens, TokenError> {
         Ok(SavedTokens {
-            ai_key: self.secrets.read(SecretKind::AiKey).await?.is_some(),
+            ai_key: self
+                .secrets
+                .read(SecretKind::AiKey(ProviderKind::Anthropic))
+                .await?
+                .is_some(),
             github_token: self.secrets.read(SecretKind::GithubToken).await?.is_some(),
         })
     }
@@ -259,7 +264,9 @@ mod tests {
             .returning(|_| Ok(KeyCheck::Rejected("bad key".into())));
         let flow = save_token(ai, MockCodeHost::new(), secrets_that_store_nothing());
 
-        let saved = flow.run(SecretKind::AiKey, "wrong".into()).await;
+        let saved = flow
+            .run(SecretKind::AiKey(ProviderKind::Anthropic), "wrong".into())
+            .await;
 
         assert_eq!(saved, Err(TokenError::Rejected("bad key".into())));
     }
@@ -289,7 +296,10 @@ mod tests {
             .returning(|_| Err(CodeHostError::Unauthorized));
         let flow = save_token(ai, host, secrets_that_store_nothing());
 
-        for kind in [SecretKind::AiKey, SecretKind::GithubToken] {
+        for kind in [
+            SecretKind::AiKey(ProviderKind::Anthropic),
+            SecretKind::GithubToken,
+        ] {
             let saved = flow.run(kind, "maybe".into()).await;
 
             assert!(matches!(saved, Err(TokenError::Unchecked(_))), "{saved:?}");
@@ -304,7 +314,9 @@ mod tests {
             secrets_that_store_nothing(),
         );
 
-        let saved = flow.run(SecretKind::AiKey, "  \n".into()).await;
+        let saved = flow
+            .run(SecretKind::AiKey(ProviderKind::Anthropic), "  \n".into())
+            .await;
 
         assert_eq!(saved, Err(TokenError::Empty));
     }

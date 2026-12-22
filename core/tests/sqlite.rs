@@ -2,15 +2,18 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, Verdict,
 };
 use pr_reviewer_core::domain::pagination::PageRequest;
+use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{
     Coverage, DraftContent, GithubIds, NewReview, Review, ReviewStatus, TokenUsage,
 };
+use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
@@ -90,6 +93,7 @@ async fn settings_are_the_defaults_until_saved_and_then_survive_a_reopen() {
     );
     for model in ["first", "second"] {
         let settings = Settings {
+            provider: ProviderKind::OpenAi,
             model: model.to_owned(),
             token_budget: 7,
             daily_review_limit: 3,
@@ -104,6 +108,7 @@ async fn settings_are_the_defaults_until_saved_and_then_survive_a_reopen() {
     assert_eq!(
         reopened.settings(tx.as_mut()).await.unwrap(),
         Settings {
+            provider: ProviderKind::OpenAi,
             model: "second".to_owned(),
             token_budget: 7,
             daily_review_limit: 3,
@@ -575,4 +580,79 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
     }
 
     assert_eq!(read, findings);
+}
+
+const PROVIDER_MIGRATION: i64 = 20_261_223_000_000;
+
+async fn database_from_before_providers(database: &Database) {
+    let mut migrator = sqlx::migrate!("../core/migrations");
+    migrator.migrations = migrator
+        .migrations
+        .iter()
+        .filter(|migration| migration.version < PROVIDER_MIGRATION)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    let mut old = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(database.path())
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    migrator.run(&mut old).await.unwrap();
+    sqlx::query(
+        "INSERT INTO settings (id, model, token_budget, daily_review_limit) \
+         VALUES (1, 'claude-opus-4-5', 9, 4)",
+    )
+    .execute(&mut old)
+    .await
+    .unwrap();
+    old.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_install_from_before_providers_opens_as_anthropic_with_its_old_key_found() {
+    let database = Database::new();
+    database_from_before_providers(&database).await;
+    let keychain = Keychain::with_store(keyring_core::mock::Store::new().unwrap());
+    keychain
+        .save(
+            SecretKind::AiKey(ProviderKind::Anthropic),
+            &"saved-before".into(),
+        )
+        .await
+        .unwrap();
+
+    let store = database.open().await;
+    let mut tx = store.begin().await.unwrap();
+    let settings = store.settings(tx.as_mut()).await.unwrap();
+
+    assert_eq!(settings.provider, ProviderKind::Anthropic);
+    assert_eq!(settings.model, "claude-opus-4-5");
+    assert!(
+        keychain
+            .read(SecretKind::AiKey(settings.provider))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_provider_in_the_column_is_a_store_error_not_a_panic() {
+    let database = Database::new();
+    database_from_before_providers(&database).await;
+    let store = database.open().await;
+    let mut other = raw(&database.path()).await;
+    sqlx::query("UPDATE settings SET provider = 'mystery'")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    other.close().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+
+    let loaded = store.settings(tx.as_mut()).await;
+
+    assert!(matches!(loaded, Err(StoreError::Failed(message)) if message.contains("mystery")));
 }

@@ -6,6 +6,7 @@ use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::repository::Repository;
 use crate::domain::review::{IllegalTransition, NewReview, Review, ReviewStatus};
 use crate::platform::port::code_host::{CodeHost, CodeHostError, PullRequest, RepoName};
@@ -183,7 +184,10 @@ impl Scan {
     }
 
     async fn hidden(&self, mut reason: String) -> String {
-        for kind in [SecretKind::AiKey, SecretKind::GithubToken] {
+        for kind in [
+            SecretKind::AiKey(ProviderKind::Anthropic),
+            SecretKind::GithubToken,
+        ] {
             if let Ok(Some(secret)) = self.secrets.read(kind).await
                 && !secret.expose_secret().is_empty()
             {

@@ -10,6 +10,7 @@ use pr_reviewer_core::adapter::gitmirror::GitMirror;
 use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::domain::budget::{TokenBudget, Usage};
 use pr_reviewer_core::domain::finding::Severity;
+use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::Settings;
 use pr_reviewer_core::domain::scoring::{CaseScore, Place, Reported, score, totals};
 use pr_reviewer_core::platform::port::ai_provider::{AiError, AiProvider};
@@ -558,7 +559,7 @@ async fn reviewer(model: String, lessons: Option<PathBuf>) -> Result<Reviewer, S
     };
     let key = Keychain::platform()
         .map_err(|error| error.to_string())?
-        .read(SecretKind::AiKey)
+        .read(SecretKind::AiKey(ProviderKind::Anthropic))
         .await
         .map_err(|error| error.to_string())?
         .ok_or("no AI key in the keychain, save one in the app first")?;

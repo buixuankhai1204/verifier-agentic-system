@@ -10,6 +10,7 @@ use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::finding::{Finding, Placement, Verdict};
 use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::{
     Coverage, DraftContent, IllegalTransition, Review, ReviewStatus, TokenUsage,
@@ -164,7 +165,9 @@ impl RunReview {
         budget: &mut TokenBudget,
         report: &mut RunReport,
     ) -> Result<Examined, Failure> {
-        let ai_key = self.saved(SecretKind::AiKey, "AI key").await?;
+        let ai_key = self
+            .saved(SecretKind::AiKey(ProviderKind::Anthropic), "AI key")
+            .await?;
         let token = self.saved(SecretKind::GithubToken, "GitHub token").await?;
         let examining = self.examine(job, &ai_key, &token, budget, report);
         tokio::time::timeout(TIME_LIMIT, examining)
@@ -944,6 +947,7 @@ mod tests {
         let budget = world.budget;
         store.expect_settings().returning(move |_| {
             Ok(Settings {
+                provider: ProviderKind::Anthropic,
                 model: "model-asked".to_owned(),
                 token_budget: budget,
                 daily_review_limit: 20,
@@ -963,7 +967,9 @@ mod tests {
         let key = world.key;
         secrets.expect_read().returning(move |kind| {
             let value = match kind {
-                SecretKind::AiKey => key.map_err(|()| SecretError::Failed("locked".to_owned()))?,
+                SecretKind::AiKey(_) => {
+                    key.map_err(|()| SecretError::Failed("locked".to_owned()))?
+                }
                 SecretKind::GithubToken => Some("host-token-value"),
             };
             Ok(value.map(SecretString::from))
