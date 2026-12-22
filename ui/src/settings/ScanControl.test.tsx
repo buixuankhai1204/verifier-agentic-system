@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { SCAN_POLL_MS, ScanControl } from './ScanControl';
+import { ALREADY_SCANNING, DAILY_LIMIT_REACHED, SCAN_POLL_MS, ScanControl } from './ScanControl';
 import { answer, refuse, repository } from './testing';
 
 const status = (scanning: boolean) => ({
@@ -64,18 +64,18 @@ test('one repository can be scanned by its id', async () => {
 });
 
 test('a scan refused because one is running says so and keeps the button usable', async () => {
-  answer({ scan_now: refuse('a scan is already running') });
+  answer({ scan_now: refuse(ALREADY_SCANNING) });
   render(<ScanControl />);
   await screen.findByText('All repositories');
 
   press();
 
-  expect(await screen.findByRole('alert')).toHaveTextContent('Scan refused: a scan is already');
+  expect(await screen.findByRole('alert')).toHaveTextContent(`Scan refused: ${ALREADY_SCANNING}`);
   expect(screen.getByRole('button', { name: 'Scan now' })).toBeEnabled();
 });
 
 test('a scan refused for the daily limit is shown as refused', async () => {
-  answer({ scan_now: refuse('every repository has reached its daily review limit') });
+  answer({ scan_now: refuse(DAILY_LIMIT_REACHED) });
   render(<ScanControl />);
   await screen.findByText('All repositories');
 
@@ -126,4 +126,36 @@ test('the scan state shows a loading placeholder first', () => {
   render(<ScanControl />);
 
   expect(screen.getByText('Loading scan state…')).toBeInTheDocument();
+});
+
+test('a repository beyond the first page can be picked for a single scan', async () => {
+  const names = Array.from({ length: 25 }, (_, index) => `repo${index}`);
+  const calls = answer({
+    list_repositories: ({ page }) => {
+      const from = ((page as number) - 1) * 20;
+      return {
+        items: names.slice(from, from + 20).map(repository),
+        total: 25,
+        page,
+        perPage: 20,
+      };
+    },
+    scan_now: () => ({ started: true }),
+  });
+  render(<ScanControl />);
+  const chooser = await screen.findByLabelText('Repository');
+  await screen.findByRole('option', { name: 'acme/repo24' });
+  fireEvent.change(chooser, { target: { value: 'repo24' } });
+
+  press();
+  await screen.findByText('Scan started.');
+
+  expect(calls).toContainEqual({ command: 'scan_now', args: { repositoryId: 'repo24' } });
+});
+
+test('with no watched repository the shared empty state says nothing is watched', async () => {
+  answer();
+  render(<ScanControl />);
+
+  expect(await screen.findByText(/No repository is watched yet/)).toBeInTheDocument();
 });

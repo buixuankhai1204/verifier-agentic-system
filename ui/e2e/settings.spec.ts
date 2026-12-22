@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { capture, inTurn, mockIpc, pending, rejects, type IpcResponses } from './support/evidence';
+import { ALREADY_SCANNING } from '../src/settings/ScanControl';
 import { emptySettings } from './support/settings';
 
 const watched = {
@@ -170,12 +171,12 @@ test('a scan in progress disables the button and says scanning', async ({ page }
 });
 
 test('a refused scan says why', async ({ page }) => {
-  await open(page, { scan_now: rejects('a scan is already running') });
+  await open(page, { scan_now: rejects(ALREADY_SCANNING) });
 
   await scanSection(page).getByRole('button', { name: 'Scan now' }).click();
 
   await expect(scanSection(page).getByRole('alert')).toHaveText(
-    'Scan refused: a scan is already running',
+    `Scan refused: ${ALREADY_SCANNING}`,
   );
   await toTop(scanSection(page));
   await capture(page, 'settings-scan-refused');

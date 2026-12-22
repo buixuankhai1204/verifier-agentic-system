@@ -1,22 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { scanStatus } from '../reviews/api';
 import { Button } from '../ui/Button';
+import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { Skeleton } from '../ui/Skeleton';
 import { done, failed, type Outcome } from '../ui/Status';
 import { useLoaded } from '../ui/useLoaded';
-import { listRepositories, scanNow } from './api';
+import { listRepositories, scanNow, type Repository } from './api';
 
 export const SCAN_POLL_MS = 2000;
 
-const REFUSALS = ['already running', 'daily review limit', 'not watched'];
+export const ALREADY_SCANNING = 'a scan is already running';
+export const DAILY_LIMIT_REACHED = 'every repository has reached its daily review limit';
+export const NOT_WATCHED = 'the repository is not watched';
 
-const isRefusal = (reason: string) => REFUSALS.some((known) => reason.includes(known));
+export const SCAN_REFUSALS = [ALREADY_SCANNING, DAILY_LIMIT_REACHED, NOT_WATCHED];
+
+const isRefusal = (reason: string) => SCAN_REFUSALS.includes(reason);
+
+async function everyRepository() {
+  const watched: Repository[] = [];
+  for (let page = 1; ; page++) {
+    const found = await listRepositories(page);
+    watched.push(...found.items);
+    if (found.items.length === 0 || watched.length >= found.total) {
+      return watched;
+    }
+  }
+}
 
 export function ScanControl() {
   const load = useCallback(async () => {
-    const [status, watched] = await Promise.all([scanStatus(1), listRepositories(1)]);
-    return { status, watched: watched.items };
+    const [status, watched] = await Promise.all([scanStatus(1), everyRepository()]);
+    return { status, watched };
   }, []);
   const { loaded, reload, retry } = useLoaded(load);
   const [target, setTarget] = useState('');
@@ -62,6 +78,9 @@ export function ScanControl() {
       {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' ? (
         <>
+          {loaded.value.watched.length === 0 ? (
+            <EmptyState message="No repository is watched yet, so a scan has nothing to look at." />
+          ) : null}
           <label>
             Repository
             <select
