@@ -3,7 +3,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::domain::anchoring::clean_text;
+use crate::domain::anchoring::{clean_text, with_flow};
 use crate::domain::finding::{DiffSide, Finding, Placement, Verdict};
 use crate::domain::repository::Repository;
 use crate::domain::review::{GithubIds, IllegalTransition, Review, ReviewStatus};
@@ -102,6 +102,7 @@ impl PostReview {
         };
         let number = draft.review.state().number;
         let reviewed = &draft.review.state().head_sha;
+        let submission = submission(reviewed, &draft.findings);
         let account = self.account(&token).await?;
         let pull = self
             .host
@@ -123,12 +124,7 @@ impl PostReview {
             return Ok(Delivery::HeadMoved);
         }
         self.host
-            .create_review(
-                &token,
-                &repo,
-                number,
-                &submission(reviewed, &draft.findings),
-            )
+            .create_review(&token, &repo, number, &submission)
             .await
             .map(Delivery::Posted)
             .map_err(reason)
@@ -197,10 +193,13 @@ fn submission(head: &str, findings: &[Finding]) -> NewReview {
                 },
                 line: u64::from(location.line),
                 start_line: None,
-                body: clean_text(&format!(
-                    "**{}**\n\n{}",
-                    finding.severity.label(),
-                    finding.body
+                body: clean_text(&with_flow(
+                    clean_text(&format!(
+                        "**{}**\n\n{}",
+                        finding.severity.label(),
+                        finding.body
+                    )),
+                    &finding.trail,
                 )),
             })
         })
