@@ -13,7 +13,7 @@ use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
-    DrainQueue, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
+    DrainQueue, PreparedScan, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
 };
 use pr_reviewer_core::usecase::schedule::{ScanLoop, Schedule};
 use serde::Serialize;
@@ -167,6 +167,12 @@ pub struct ScanStartedResponse {
     started: bool,
 }
 
+impl From<&PreparedScan> for ScanStartedResponse {
+    fn from(_: &PreparedScan) -> Self {
+        Self { started: true }
+    }
+}
+
 #[tauri::command]
 pub async fn scan_now<R: Runtime>(
     app: AppHandle<R>,
@@ -179,6 +185,7 @@ pub async fn scan_now<R: Runtime>(
         .prepare(repository_id, Utc::now())
         .await
         .map_err(reason)?;
+    let response = ScanStartedResponse::from(&prepared);
     tauri::async_runtime::spawn(async move {
         let flows = app.state::<ScanFlows>();
         flows
@@ -188,7 +195,7 @@ pub async fn scan_now<R: Runtime>(
             .await;
         flows.queued.notify_one();
     });
-    Ok(ScanStartedResponse { started: true })
+    Ok(response)
 }
 
 #[tauri::command]

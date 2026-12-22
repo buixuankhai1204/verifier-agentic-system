@@ -93,9 +93,14 @@ pub enum ScanNowError {
     Store(#[from] StoreError),
 }
 
+struct Target {
+    repository: Repository,
+    may_queue: bool,
+}
+
 pub struct PreparedScan {
     claim: ScanClaim,
-    repositories: Vec<Repository>,
+    targets: Vec<Target>,
 }
 
 pub struct Scan {
@@ -113,7 +118,15 @@ impl Scan {
         let claim = self.state.claim().ok_or(ScanError::AlreadyScanning)?;
         let repositories = self.repositories().await;
         if let Ok(repositories) = &repositories {
-            self.every_repository(repositories.clone(), now).await;
+            let targets = repositories
+                .iter()
+                .cloned()
+                .map(|repository| Target {
+                    repository,
+                    may_queue: true,
+                })
+                .collect();
+            self.every_repository(targets, now).await;
         }
         {
             let mut progress = self.state.progress();
@@ -132,23 +145,17 @@ impl Scan {
         now: DateTime<Utc>,
     ) -> Result<PreparedScan, ScanNowError> {
         let claim = self.state.claim().ok_or(ScanNowError::AlreadyScanning)?;
-        let repositories = self.under_limit(target, now).await?;
+        let targets = self.targets(target, now).await?;
         match self.secrets.read(SecretKind::GithubToken).await {
-            Ok(Some(_)) => Ok(PreparedScan {
-                claim,
-                repositories,
-            }),
+            Ok(Some(_)) => Ok(PreparedScan { claim, targets }),
             Ok(None) => Err(ScanNowError::Token("no GitHub token is saved".to_owned())),
             Err(error) => Err(ScanNowError::Token(error.to_string())),
         }
     }
 
     pub async fn run_prepared(&self, prepared: PreparedScan, now: DateTime<Utc>) {
-        let PreparedScan {
-            claim,
-            repositories,
-        } = prepared;
-        self.every_repository(repositories, now).await;
+        let PreparedScan { claim, targets } = prepared;
+        self.every_repository(targets, now).await;
         {
             let mut progress = self.state.progress();
             progress.last_started_at = Some(now);
@@ -158,11 +165,11 @@ impl Scan {
         self.wake.notify_one();
     }
 
-    async fn under_limit(
+    async fn targets(
         &self,
         target: Option<Uuid>,
         now: DateTime<Utc>,
-    ) -> Result<Vec<Repository>, ScanNowError> {
+    ) -> Result<Vec<Target>, ScanNowError> {
         let mut tx = self.transactor.begin().await?;
         let limit = u64::from(self.store.settings(&mut *tx).await?.daily_review_limit);
         let targets = match target {
@@ -174,26 +181,35 @@ impl Scan {
             ],
             None => self.all_repositories(&mut tx).await?,
         };
-        let mut under = Vec::new();
+        let mut found = Vec::new();
         for repository in targets {
             let queued = self
                 .store
                 .reviews_created_since(&mut *tx, repository.id, now - DAILY_WINDOW)
                 .await?;
-            if queued < limit {
-                under.push(repository);
-            }
+            found.push(Target {
+                repository,
+                may_queue: queued < limit,
+            });
         }
         tx.commit().await?;
-        if under.is_empty() {
+        if found.iter().all(|target| !target.may_queue) {
             return Err(ScanNowError::DailyLimitReached);
         }
-        Ok(under)
+        Ok(found)
     }
 
-    async fn every_repository(&self, repositories: Vec<Repository>, now: DateTime<Utc>) {
-        for repository in repositories {
-            let queued = self.queue(&repository, now).await.err();
+    async fn every_repository(&self, targets: Vec<Target>, now: DateTime<Utc>) {
+        for Target {
+            repository,
+            may_queue,
+        } in targets
+        {
+            let queued = if may_queue {
+                self.queue(&repository, now).await.err()
+            } else {
+                None
+            };
             let learned = match self.learn.run(repository.id, now).await {
                 Ok(_) => None,
                 Err(error) => Some(error.to_string()),

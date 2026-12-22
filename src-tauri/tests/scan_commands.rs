@@ -313,6 +313,10 @@ async fn scan_now_returns_started_then_queues_and_wakes_the_queue_worker() {
     .await
     .expect("the queue worker runs the review the manual scan queued");
     assert_eq!(failed.state().number, 7);
+    assert_eq!(
+        failed.state().reason.as_deref(),
+        Some("no Anthropic key is saved")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

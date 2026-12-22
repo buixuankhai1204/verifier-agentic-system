@@ -89,6 +89,7 @@ struct GitHub {
     posted: Mutex<Vec<u64>>,
     seeded: Mutex<Vec<String>>,
     feedback_read: Mutex<Vec<u64>>,
+    pull_reads: Mutex<Vec<String>>,
 }
 
 impl GitHub {
@@ -126,6 +127,7 @@ impl CodeHost for GitHub {
         token: &SecretString,
         repo: &RepoName,
     ) -> Result<Vec<PullRequest>, CodeHostError> {
+        self.pull_reads.lock().unwrap().push(repo.name.clone());
         if self.broken.lock().unwrap().contains(&repo.name) {
             return Err(CodeHostError::Forbidden(format!(
                 "not with {}",
@@ -1165,6 +1167,37 @@ async fn the_start_time_is_recorded_only_when_a_scan_finishes() {
     assert_eq!(app.state.last_started_at(), Some(started));
 }
 
+async fn with_feedback(app: &App, repository_id: Uuid, number: u64) {
+    let posted = app
+        .stored(repository_id, number, ReviewStatus::Posted)
+        .await;
+    let mut tx = app.store.begin().await.unwrap();
+    let review = app
+        .store
+        .review(tx.as_mut(), posted)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut state = review.state().clone();
+    state.github = Some(pr_reviewer_core::domain::review::GithubIds {
+        review_id: 1,
+        comment_ids: Vec::new(),
+    });
+    app.store
+        .update_review(tx.as_mut(), &Review::restore(state))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+fn learned(app: &App) -> (Vec<String>, Vec<u64>) {
+    let mut seeded = app.github.seeded.lock().unwrap().clone();
+    seeded.sort();
+    let mut feedback = app.github.feedback_read.lock().unwrap().clone();
+    feedback.sort_unstable();
+    (seeded, feedback)
+}
+
 async fn scan_now(app: &App, target: Option<Uuid>, now: DateTime<Utc>) -> Result<(), ScanNowError> {
     let scanner = app.scanner();
     let prepared = scanner.prepare(target, now).await?;
@@ -1177,9 +1210,10 @@ async fn scan_now_for_all_queues_what_a_scheduled_scan_queues_and_learns() {
     let scheduled = App::new().await;
     let manual = App::new().await;
     for app in [&scheduled, &manual] {
-        app.watch("api", false).await;
+        let api = app.watch("api", false).await;
         app.watch("web", false).await;
-        app.limit(2).await;
+        with_feedback(app, api, 9).await;
+        app.limit(3).await;
         for number in [3, 1, 2] {
             app.github.open(pull(number, "task/a"));
         }
@@ -1189,27 +1223,29 @@ async fn scan_now_for_all_queues_what_a_scheduled_scan_queues_and_learns() {
     scheduled.scanner().run(now).await.unwrap();
     scan_now(&manual, None, now).await.unwrap();
 
-    assert_eq!(manual.numbers().await, [1, 1, 2, 2]);
     assert_eq!(manual.numbers().await, scheduled.numbers().await);
+    assert_eq!(manual.numbers().await, [1, 1, 2, 2, 3, 9]);
+    assert_eq!(learned(&manual), learned(&scheduled));
     assert_eq!(
-        manual.github.seeded.lock().unwrap().len(),
-        scheduled.github.seeded.lock().unwrap().len()
+        learned(&manual),
+        (vec!["api".to_owned(), "web".to_owned()], vec![9])
     );
-    assert_eq!(manual.github.seeded.lock().unwrap().len(), 2);
     assert_eq!(manual.state.last_started_at(), Some(now));
 }
 
 #[tokio::test]
 async fn scan_now_for_one_repository_queues_and_learns_only_that_one() {
     let app = App::new().await;
-    app.watch("api", false).await;
+    let api = app.watch("api", false).await;
     let web = app.watch("web", false).await;
+    with_feedback(&app, api, 8).await;
+    with_feedback(&app, web, 9).await;
     app.github.open(pull(1, "task/a"));
 
     scan_now(&app, Some(web), Utc::now()).await.unwrap();
 
-    assert_eq!(app.numbers().await, [1]);
-    assert_eq!(*app.github.seeded.lock().unwrap(), ["web"]);
+    assert_eq!(app.numbers().await, [1, 8, 9]);
+    assert_eq!(learned(&app), (vec!["web".to_owned()], vec![9]));
 }
 
 #[tokio::test]
@@ -1220,14 +1256,17 @@ async fn a_scan_now_while_one_runs_is_refused_and_two_at_once_start_one() {
     let scanner = app.scanner();
     let now = Utc::now();
 
-    let first = scanner.prepare(None, now).await;
-    let second = scanner.prepare(None, now).await;
+    let (first, second) = tokio::join!(scanner.prepare(None, now), scanner.prepare(None, now));
 
-    assert!(first.is_ok());
-    assert!(matches!(second, Err(ScanNowError::AlreadyScanning)));
+    let (started, refused) = match (first, second) {
+        (Ok(started), Err(refused)) | (Err(refused), Ok(started)) => (started, refused),
+        _ => panic!("exactly one of two concurrent scans starts"),
+    };
+    assert_eq!(refused, ScanNowError::AlreadyScanning);
     assert!(app.reviews().await.is_empty());
-    scanner.run_prepared(first.ok().unwrap(), now).await;
+    scanner.run_prepared(started, now).await;
     assert_eq!(app.reviews().await.len(), 1);
+    assert_eq!(*app.github.pull_reads.lock().unwrap(), ["web"]);
     assert!(app.state.claim().is_some());
 }
 
@@ -1269,18 +1308,23 @@ async fn a_scan_now_with_every_repository_at_its_limit_is_refused_and_queues_not
 }
 
 #[tokio::test]
-async fn a_scan_now_with_one_repository_under_its_limit_queues_for_that_one_only() {
+async fn a_scan_now_with_one_repository_under_its_limit_queues_for_that_one_but_learns_for_both() {
     let app = App::new().await;
     let api = app.watch("api", false).await;
     app.watch("web", false).await;
-    app.limit(1).await;
-    app.stored(api, 9, ReviewStatus::Draft).await;
+    app.limit(2).await;
+    with_feedback(&app, api, 9).await;
+    app.stored(api, 10, ReviewStatus::Draft).await;
     app.github.open(pull(1, "task/a"));
 
     scan_now(&app, None, Utc::now()).await.unwrap();
 
-    assert_eq!(app.numbers().await, [1, 9]);
-    assert_eq!(*app.github.seeded.lock().unwrap(), ["web"]);
+    assert_eq!(app.numbers().await, [1, 9, 10]);
+    assert_eq!(*app.github.pull_reads.lock().unwrap(), ["web"]);
+    assert_eq!(
+        learned(&app),
+        (vec!["api".to_owned(), "web".to_owned()], vec![9])
+    );
 }
 
 #[tokio::test]
