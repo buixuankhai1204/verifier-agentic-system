@@ -108,6 +108,28 @@ cargo test --locked --workspace
 In `ui/`: `npm run build`, `lint`, `format:check`, `typecheck`, `test` and `e2e`. The eval set is
 described in `eval/README.md`.
 
+## Check the code in Docker
+
+Each worktree can run its checks in its own Compose project, so parallel agents share no toolchain,
+cache, container or port:
+
+```bash
+scripts/check-in-docker.sh rust
+scripts/check-in-docker.sh ui
+scripts/check-in-docker.sh down
+```
+
+`rust` runs `cargo fmt`, clippy and the tests of `pr-reviewer-core`, as the CI core job does.
+`ui` runs `npm ci`, build, lint, format check, typecheck, unit tests and the Playwright e2e. The
+project name comes from the worktree folder and a hash of its path. `target`, the Cargo registry
+and `ui/node_modules` live in per-project volumes, and `down` removes them. The e2e server listens
+inside its own container, so nothing is published on the host. Screenshots are written to
+`evidence/` (ignored by git), or to `E2E_EVIDENCE_HOST_DIR`.
+
+What stays on the host: the app (`src-tauri`, which needs the desktop webview), its SQLite file and
+the keychain, so `cargo test --workspace` and `cargo tauri dev` still run on the host. No token is
+passed to a container.
+
 ## Your own checks
 
 Add `.pr-reviewer/checks.md` to a repository to give the reviewer rules of your own. Each
