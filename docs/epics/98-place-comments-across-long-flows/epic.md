@@ -2,12 +2,12 @@
 id: 98-place-comments-across-long-flows
 title: Review comments point at the right place when a flow has many parts
 issue: 98
-status: in-review
+status: running
 merge_policy: auto
 services: [pr-reviewer]
-approved_by:
-approved_at:
-approved_spec_sha:
+approved_by: buixuankhai1204
+approved_at: 2026-12-22T10:04:40Z
+approved_spec_sha: dce79225c1ff8eb1b48b03ffd39de6161147a975
 ---
 
 # Review comments point at the right place when a flow has many parts
