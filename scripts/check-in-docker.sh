@@ -15,9 +15,7 @@ name="$(basename "$root" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-' | s
 suffix="$(printf '%s' "$root" | shasum -a 256 | cut -c1-16)"
 export COMPOSE_PROJECT_NAME="jarvis-${name:0:30}-${suffix}"
 
-evidence="$root/evidence"
-mkdir -p "$evidence"
-export E2E_EVIDENCE_HOST_DIR="$evidence"
+mkdir -p "$root/evidence"
 
 echo "compose project: $COMPOSE_PROJECT_NAME" >&2
 

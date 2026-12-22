@@ -81,7 +81,7 @@ services:
     volumes:
       - source:/work
       - ui-node-modules:/work/ui/node_modules
-      - ${E2E_EVIDENCE_HOST_DIR:?run through scripts/check-in-docker.sh}:/evidence
+      - ./evidence:/evidence
     command:
       - sh
       - -ec
