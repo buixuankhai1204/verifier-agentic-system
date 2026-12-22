@@ -887,6 +887,7 @@ fn compose(
             }
             None => {
                 candidate.location = trail_location(&finding.trail, diffs);
+                candidate.trail = finding.trail;
                 rejected.push(DroppedCandidate {
                     candidate,
                     reason: "the writing pass gave no complete comment".to_owned(),
@@ -1978,7 +1979,8 @@ mod tests {
             outcome
                 .rejected
                 .iter()
-                .all(|dropped| dropped.candidate.location.is_some())
+                .all(|dropped| dropped.candidate.location.is_some()
+                    && dropped.candidate.trail.iter().any(|step| step.checked))
         );
     }
 

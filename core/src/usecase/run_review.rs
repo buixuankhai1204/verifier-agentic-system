@@ -10,7 +10,7 @@ use crate::domain::anchoring::{
 };
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::complexity::{Complexity, FileChange};
-use crate::domain::finding::{Finding, Placement, Verdict};
+use crate::domain::finding::{Finding, Location, Placement, TrailRole, TrailStep, Verdict};
 use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::provider::ProviderKind;
@@ -514,6 +514,10 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 Some(_) => Placement::Line,
                 None => Placement::Summary,
             };
+            let trail = match &candidate.location {
+                Some(claimed) if candidate.trail.is_empty() => vec![never_checked(claimed)],
+                _ => candidate.trail,
+            };
             (
                 candidate.severity,
                 Verdict::Rejected { reason },
@@ -521,7 +525,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 placement,
                 candidate.scenario,
                 candidate.body,
-                Vec::new(),
+                trail,
             )
         });
     confirmed
@@ -540,6 +544,16 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
             },
         )
         .collect()
+}
+
+fn never_checked(claimed: &Location) -> TrailStep {
+    TrailStep {
+        role: TrailRole::Cause,
+        path: claimed.path.clone(),
+        line: claimed.line,
+        side: claimed.side,
+        checked: false,
+    }
 }
 
 pub fn summary_of(findings: &[Finding]) -> String {
@@ -577,7 +591,7 @@ mod tests {
 
     use super::*;
     use crate::domain::complexity::Complexity;
-    use crate::domain::finding::Severity;
+    use crate::domain::finding::{DiffSide, Severity};
     use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
@@ -1285,12 +1299,27 @@ mod tests {
         assert_eq!(rejected, [("is slow", "refuted: bounded by the caller")]);
         assert_eq!(ran.findings.len(), 3);
         assert!(ran.findings.iter().all(|f| f.review_id == state.id));
+        let unproven = ran
+            .findings
+            .iter()
+            .find(|finding| finding.body == "is slow")
+            .unwrap();
+        assert_eq!(
+            unproven.trail,
+            [TrailStep {
+                role: TrailRole::Cause,
+                path: "src/a.rs".to_owned(),
+                line: 1,
+                side: DiffSide::Right,
+                checked: false,
+            }]
+        );
         for finding in &ran.findings {
             let lines: Vec<u32> = finding.trail.iter().map(|step| step.line).collect();
             match finding.body.split('\n').next() {
                 Some("This panics.") => assert_eq!(lines, [1]),
                 Some("This loses the total.") => assert_eq!(lines, [40]),
-                _ => assert!(lines.is_empty()),
+                _ => assert_eq!(lines, [1]),
             }
         }
     }

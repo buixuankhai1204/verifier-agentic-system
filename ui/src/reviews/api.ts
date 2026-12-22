@@ -30,6 +30,14 @@ export interface ListedReview extends Review {
   repository: string;
 }
 
+export interface TrailStep {
+  role: 'cause' | 'through' | 'breaks' | 'fix';
+  path: string;
+  line: number;
+  side: 'left' | 'right';
+  checked: boolean;
+}
+
 export interface Finding {
   id: string;
   severity: Severity;
@@ -39,6 +47,7 @@ export interface Finding {
   side: 'left' | 'right' | null;
   scenario: string | null;
   body: string;
+  trail: TrailStep[];
 }
 
 export interface RepositoryScan {
