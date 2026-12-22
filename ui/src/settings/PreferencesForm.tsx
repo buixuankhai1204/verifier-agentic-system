@@ -20,7 +20,6 @@ export function PreferencesSection() {
 }
 
 const asText = (values: Preferences) => ({
-  model: values.model,
   tokenBudget: String(values.tokenBudget),
   dailyReviewLimit: String(values.dailyReviewLimit),
 });
@@ -29,7 +28,7 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
   const [edited, setEdited] = useState(() => asText(initial));
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>(null);
-  const model = useRef<HTMLInputElement>(null);
+  const budget = useRef<HTMLInputElement>(null);
 
   function edit(change: Partial<typeof edited>) {
     setEdited({ ...edited, ...change });
@@ -41,8 +40,9 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
     setBusy(true);
     setOutcome(null);
     try {
+      const latest = await preferences();
       const saved = await savePreferences({
-        model: edited.model,
+        ...latest,
         tokenBudget: Number(edited.tokenBudget),
         dailyReviewLimit: Number(edited.dailyReviewLimit),
       });
@@ -52,25 +52,15 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
       setOutcome(failed(reason));
     }
     setBusy(false);
-    model.current?.focus();
+    budget.current?.focus();
   }
 
   return (
     <form onSubmit={(event) => void submit(event)}>
       <label>
-        Model
-        <input
-          ref={model}
-          required
-          readOnly={busy}
-          spellCheck={false}
-          value={edited.model}
-          onChange={(event) => edit({ model: event.target.value })}
-        />
-      </label>
-      <label>
         Token budget per review
         <input
+          ref={budget}
           type="number"
           required
           min={1}
