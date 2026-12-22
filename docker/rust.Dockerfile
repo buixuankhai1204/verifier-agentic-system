@@ -1,0 +1,3 @@
+FROM rust:1-bookworm
+RUN rustup component add rustfmt clippy
+WORKDIR /work

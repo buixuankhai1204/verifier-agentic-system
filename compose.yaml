@@ -1,0 +1,51 @@
+name: ${COMPOSE_PROJECT_NAME:-jarvis-checks}
+
+services:
+  rust:
+    build:
+      context: docker
+      dockerfile: rust.Dockerfile
+    working_dir: /work
+    environment:
+      CARGO_TARGET_DIR: /cache/target
+      CARGO_HOME: /cache/cargo
+      CARGO_TERM_COLOR: always
+    volumes:
+      - .:/work
+      - rust-cache:/cache
+    command:
+      - sh
+      - -ec
+      - |
+        cargo fmt --all --check
+        cargo clippy --locked -p pr-reviewer-core --all-targets -- -D warnings
+        cargo test --locked -p pr-reviewer-core
+
+  ui:
+    build:
+      context: docker
+      dockerfile: ui.Dockerfile
+    working_dir: /work/ui
+    environment:
+      CI: "true"
+      E2E_PORT: "4173"
+      E2E_EVIDENCE_DIR: /evidence
+    volumes:
+      - .:/work
+      - ui-node-modules:/work/ui/node_modules
+      - ${E2E_EVIDENCE_HOST_DIR:-./ui/test-results/evidence}:/evidence
+    command:
+      - sh
+      - -ec
+      - |
+        npm ci
+        npm run build
+        npm run lint
+        npm run format:check
+        npm run typecheck
+        npm run test
+        npm run e2e
+
+volumes:
+  rust-cache:
+  ui-node-modules:
