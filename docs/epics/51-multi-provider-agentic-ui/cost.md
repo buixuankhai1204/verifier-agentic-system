@@ -31,6 +31,6 @@ Units are tokens weighted by price, for comparing runs, not money.
 
 Observations, not changes:
 
-- Eight of twelve task PRs needed a fix round after the first code review, nine MAJOR findings repeated a pattern (a test or PR sentence claiming more than it proved), and the implementers were told so from T6 on; compare the next epic's code reviews per task (1.83 here).
+- Eight of twelve task PRs needed a fix round after the first code review, several of the MAJOR findings repeated one pattern (a test or PR sentence claiming more than it proved), and the implementers were told so from T6 on; compare the next epic's code reviews per task (1.83 here).
 - The security and concurrency reviewers approved every task they reviewed with minor notes only; this epic cannot tell whether they pay for themselves.
 - The `migration-reviewer` named in the spec's Reviewers column does not exist among the agents, so two migration tasks went without it.
