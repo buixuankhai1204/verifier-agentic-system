@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
@@ -16,13 +15,12 @@ use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
     DrainQueue, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
 };
+use pr_reviewer_core::usecase::schedule::{ScanLoop, Schedule};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::response::{ReviewResponse, ScanStatusResponse};
-
-const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub struct ScanPorts {
     pub providers: Arc<dyn AiProviders>,
@@ -38,13 +36,11 @@ pub struct ScanPorts {
 
 pub struct ScanFlows {
     recover: Recover,
-    scan: Scan,
+    scan_loop: ScanLoop,
     drain_queue: DrainQueue,
     review_now: ReviewNow,
     read_status: ReadScanStatus,
-    queued: Notify,
-    #[allow(dead_code)]
-    wake: Arc<Notify>,
+    queued: Arc<Notify>,
 }
 
 impl ScanFlows {
@@ -61,26 +57,37 @@ impl ScanFlows {
             wake,
         } = ports;
         let state = Arc::new(ScanState::default());
+        let queued = Arc::new(Notify::new());
         Self {
             recover: Recover {
                 transactor: transactor.clone(),
                 store: store.clone(),
             },
-            scan: Scan {
-                transactor: transactor.clone(),
-                store: store.clone(),
-                secrets: secrets.clone(),
-                host: host.clone(),
-                learn: Learn {
+            scan_loop: ScanLoop {
+                schedule: Schedule {
                     transactor: transactor.clone(),
                     store: store.clone(),
-                    lessons: lessons.clone(),
-                    secrets: secrets.clone(),
-                    host: host.clone(),
-                    reader: reader.clone(),
-                    providers: providers.clone(),
                 },
                 state: state.clone(),
+                wake: wake.clone(),
+                queued: queued.clone(),
+                scan: Scan {
+                    transactor: transactor.clone(),
+                    store: store.clone(),
+                    secrets: secrets.clone(),
+                    host: host.clone(),
+                    learn: Learn {
+                        transactor: transactor.clone(),
+                        store: store.clone(),
+                        lessons: lessons.clone(),
+                        secrets: secrets.clone(),
+                        host: host.clone(),
+                        reader: reader.clone(),
+                        providers: providers.clone(),
+                    },
+                    state: state.clone(),
+                    wake,
+                },
             },
             drain_queue: DrainQueue {
                 transactor: transactor.clone(),
@@ -111,8 +118,7 @@ impl ScanFlows {
                 store,
                 state,
             },
-            queued: Notify::new(),
-            wake,
+            queued,
         }
     }
 
@@ -126,11 +132,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let flows = scanning.state::<ScanFlows>();
         loop {
-            if let Err(error) = flows.scan.run(Utc::now()).await {
-                tracing::error!(%error, "the scan could not run");
-            }
-            flows.queued.notify_one();
-            tokio::time::sleep(SCAN_INTERVAL).await;
+            flows.scan_loop.step(Utc::now()).await;
         }
     });
     let working = app.clone();

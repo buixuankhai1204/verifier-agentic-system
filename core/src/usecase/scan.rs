@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use secrecy::{ExposeSecret, SecretString};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
@@ -23,6 +24,7 @@ const INTERRUPTED_POST: &str = "the app closed while the review was being posted
 #[derive(Default)]
 struct Progress {
     scanning: bool,
+    last_started_at: Option<DateTime<Utc>>,
     last_finished_at: Option<DateTime<Utc>>,
     errors: HashMap<Uuid, String>,
 }
@@ -35,6 +37,21 @@ impl ScanState {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn last_started_at(&self) -> Option<DateTime<Utc>> {
+        self.progress().last_started_at
+    }
+
+    pub fn claim(self: &Arc<Self>) -> Option<ScanClaim> {
+        let mut progress = self.progress();
+        if progress.scanning {
+            return None;
+        }
+        progress.scanning = true;
+        Some(ScanClaim {
+            state: self.clone(),
+        })
+    }
+
     fn record(&self, repository_id: Uuid, error: Option<String>) {
         let mut progress = self.progress();
         match error {
@@ -44,6 +61,24 @@ impl ScanState {
     }
 }
 
+pub struct ScanClaim {
+    state: Arc<ScanState>,
+}
+
+impl Drop for ScanClaim {
+    fn drop(&mut self) {
+        self.state.progress().scanning = false;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScanError {
+    #[error("a scan is already running")]
+    AlreadyScanning,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 pub struct Scan {
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
@@ -51,16 +86,21 @@ pub struct Scan {
     pub host: Arc<dyn CodeHost>,
     pub learn: Learn,
     pub state: Arc<ScanState>,
+    pub wake: Arc<Notify>,
 }
 
 impl Scan {
-    pub async fn run(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
-        self.state.progress().scanning = true;
+    pub async fn run(&self, now: DateTime<Utc>) -> Result<(), ScanError> {
+        let claim = self.state.claim().ok_or(ScanError::AlreadyScanning)?;
         let scanned = self.every_repository(now).await;
-        let mut progress = self.state.progress();
-        progress.scanning = false;
-        progress.last_finished_at = Some(now);
-        scanned
+        {
+            let mut progress = self.state.progress();
+            progress.last_started_at = Some(now);
+            progress.last_finished_at = Some(now);
+        }
+        drop(claim);
+        self.wake.notify_one();
+        Ok(scanned?)
     }
 
     async fn every_repository(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
