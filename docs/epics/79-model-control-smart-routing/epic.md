@@ -2,7 +2,7 @@
 id: 79-model-control-smart-routing
 title: Scan control, interval and complexity-based model choice
 issue: 79
-status: integrating
+status: done
 merge_policy: auto
 services: [pr-reviewer]
 approved_by: buixuankhai1204
