@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { App } from './App';
 import { answer } from './settings/testing';
@@ -97,5 +97,40 @@ test('a later navigation click does not move focus back to a checklist field', a
   fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
 
   expect(screen.getByLabelText('Owner')).not.toHaveFocus();
+  expect(screen.getByRole('main')).toHaveFocus();
+});
+
+function holdSecondRead() {
+  let reads = 0;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const tokens = { aiKey: false, githubToken: false };
+  answer({
+    saved_tokens: () => (reads++ === 1 ? gate.then(() => tokens) : tokens),
+  });
+  return () => release();
+}
+
+test('a checklist link waits for a field that is still loading and focuses it once ready', async () => {
+  const release = holdSecondRead();
+  render(<App />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Add token' }));
+  expect(screen.queryByLabelText('GitHub token')).not.toBeInTheDocument();
+  release();
+
+  await waitFor(() => expect(screen.getByLabelText('GitHub token')).toHaveFocus());
+});
+
+test('a checklist link that found no field does not steal focus after the user moved on', async () => {
+  const release = holdSecondRead();
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Add token' }));
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
+  release();
+
+  await waitFor(() => expect(document.querySelector('[data-setup="github-token"]')).not.toBeNull());
   expect(screen.getByRole('main')).toHaveFocus();
 });

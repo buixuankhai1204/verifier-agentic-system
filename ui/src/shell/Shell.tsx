@@ -11,6 +11,8 @@ const views = [
   { id: 'settings', label: 'Settings' },
 ] as const;
 
+const FOCUS_WAIT_MS = 10_000;
+
 type ViewId = (typeof views)[number]['id'];
 
 export function Shell() {
@@ -19,8 +21,23 @@ export function Shell() {
   const [focusRequest, setFocusRequest] = useState<{ target: SetupTarget } | null>(null);
 
   useEffect(() => {
-    if (focusRequest === null) return;
-    document.querySelector<HTMLElement>(`[data-setup="${focusRequest.target}"]`)?.focus();
+    const container = main.current;
+    if (focusRequest === null || container === null) return;
+    const focusTarget = () => {
+      const field = container.querySelector<HTMLElement>(`[data-setup="${focusRequest.target}"]`);
+      field?.focus();
+      return field !== null;
+    };
+    if (focusTarget()) return;
+    const observer = new MutationObserver(() => {
+      if (focusTarget()) observer.disconnect();
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    const giveUp = setTimeout(() => observer.disconnect(), FOCUS_WAIT_MS);
+    return () => {
+      observer.disconnect();
+      clearTimeout(giveUp);
+    };
   }, [focusRequest]);
 
   function openSetup(target: SetupTarget) {
@@ -29,6 +46,7 @@ export function Shell() {
   }
 
   function open(next: ViewId) {
+    setFocusRequest(null);
     setView(next);
     main.current?.focus();
   }
