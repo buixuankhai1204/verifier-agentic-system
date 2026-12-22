@@ -32,6 +32,10 @@ class MergeTaskTest(unittest.TestCase):
         self.assertNotIn("| old |", out)
         self.assertTrue(out.index("## Verification") < out.index("## Review") < out.index("## Risk and rollback"))
 
+    def test_angle_brackets_in_reviewer_text_are_not_written_as_template_text(self):
+        report = {"verdict": "APPROVE", "findings": [{"severity": "MINOR", "problem": "parsed as Vec<usize>"}]}
+        self.assertIn("Vec&lt;usize>", merge_task.table_row("code-reviewer", report, {}))
+
 
 if __name__ == "__main__":
     unittest.main()

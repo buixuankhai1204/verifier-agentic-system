@@ -33,6 +33,10 @@ main checkout path.
 
 A command that hangs past ten minutes is `fail` with "timed out".
 
+The `cargo test` detail is the total summed over every `test result:` line. If a build line names
+another worktree, the seeded `target` is stale: run the Rust checks again with a `CARGO_TARGET_DIR`
+of your own.
+
 ## Keep the run cheap
 
 Send every command's output to its own log file and print only the exit code and, on failure, the
