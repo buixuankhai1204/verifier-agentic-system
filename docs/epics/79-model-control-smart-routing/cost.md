@@ -34,4 +34,4 @@ Observations, not changes:
 
 - Orchestrator share rose from 43% to 56% while the task count fell from 12 to 8: the orchestrator held many long fix rounds on single tasks (T2 four rounds, T5 four, T6 four) and two stops for the user. One epic is a small sample.
 - The undrawn-branch finding at integration (diagrams leave out existing per-repository error handling) came from the spec review not listing existing behaviour of the code the tasks touch; a question for the user: should the spec reviewer be told to check that each flow's existing failure branches are drawn?
-- The security and concurrency reviewers again approved everything with minor notes, but the concurrency review of T4 and T6 found one real bug each (the routing-off reuse); that is a reason to keep it for `job` tasks.
+- The security and concurrency reviewers again approved everything with minor notes, but the concurrency review of T6 found one real bug (a stored route reused after routing was switched off); that is a reason to keep it for `job` tasks.
