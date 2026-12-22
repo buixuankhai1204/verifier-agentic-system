@@ -30,6 +30,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         knowledge::edit_lesson,
         knowledge::delete_lesson,
         scanner::review_now,
+        scanner::scan_now,
         scanner::scan_status,
     ]
 }

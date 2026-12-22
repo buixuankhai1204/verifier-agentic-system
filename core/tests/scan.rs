@@ -28,7 +28,7 @@ use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
     DrainQueue, ReadScanStatus, Recover, RepositoryScan, ReviewNow, ReviewNowError, Scan,
-    ScanError, ScanState,
+    ScanError, ScanNowError, ScanState,
 };
 use pr_reviewer_core::usecase::schedule::{Next, ScanLoop, Schedule};
 use secrecy::{ExposeSecret, SecretString};
@@ -46,6 +46,23 @@ fn secret(kind: SecretKind) -> String {
 }
 
 struct Secrets;
+
+struct NoToken;
+
+#[async_trait]
+impl SecretStore for NoToken {
+    async fn read(&self, _kind: SecretKind) -> Result<Option<SecretString>, SecretError> {
+        Ok(None)
+    }
+
+    async fn save(&self, _kind: SecretKind, _secret: &SecretString) -> Result<(), SecretError> {
+        unreachable!("scanning saves no token")
+    }
+
+    async fn delete(&self, _kind: SecretKind) -> Result<(), SecretError> {
+        unreachable!("scanning deletes no token")
+    }
+}
 
 #[async_trait]
 impl SecretStore for Secrets {
@@ -391,10 +408,14 @@ impl App {
     }
 
     fn scanner(&self) -> Scan {
+        self.scanner_with(Arc::new(Secrets))
+    }
+
+    fn scanner_with(&self, secrets: Arc<dyn SecretStore>) -> Scan {
         Scan {
             transactor: self.store.clone(),
             store: self.store.clone(),
-            secrets: Arc::new(Secrets),
+            secrets,
             host: self.github.clone(),
             learn: Learn {
                 transactor: self.store.clone(),
@@ -1142,4 +1163,147 @@ async fn the_start_time_is_recorded_only_when_a_scan_finishes() {
     assert_eq!(app.state.last_started_at(), None);
     app.scanner().run(started).await.unwrap();
     assert_eq!(app.state.last_started_at(), Some(started));
+}
+
+async fn scan_now(app: &App, target: Option<Uuid>, now: DateTime<Utc>) -> Result<(), ScanNowError> {
+    let scanner = app.scanner();
+    let prepared = scanner.prepare(target, now).await?;
+    scanner.run_prepared(prepared, now).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_now_for_all_queues_what_a_scheduled_scan_queues_and_learns() {
+    let scheduled = App::new().await;
+    let manual = App::new().await;
+    for app in [&scheduled, &manual] {
+        app.watch("api", false).await;
+        app.watch("web", false).await;
+        app.limit(2).await;
+        for number in [3, 1, 2] {
+            app.github.open(pull(number, "task/a"));
+        }
+    }
+    let now = Utc::now();
+
+    scheduled.scanner().run(now).await.unwrap();
+    scan_now(&manual, None, now).await.unwrap();
+
+    assert_eq!(manual.numbers().await, [1, 1, 2, 2]);
+    assert_eq!(manual.numbers().await, scheduled.numbers().await);
+    assert_eq!(
+        manual.github.seeded.lock().unwrap().len(),
+        scheduled.github.seeded.lock().unwrap().len()
+    );
+    assert_eq!(manual.github.seeded.lock().unwrap().len(), 2);
+    assert_eq!(manual.state.last_started_at(), Some(now));
+}
+
+#[tokio::test]
+async fn scan_now_for_one_repository_queues_and_learns_only_that_one() {
+    let app = App::new().await;
+    app.watch("api", false).await;
+    let web = app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+
+    scan_now(&app, Some(web), Utc::now()).await.unwrap();
+
+    assert_eq!(app.numbers().await, [1]);
+    assert_eq!(*app.github.seeded.lock().unwrap(), ["web"]);
+}
+
+#[tokio::test]
+async fn a_scan_now_while_one_runs_is_refused_and_two_at_once_start_one() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+    let scanner = app.scanner();
+    let now = Utc::now();
+
+    let first = scanner.prepare(None, now).await;
+    let second = scanner.prepare(None, now).await;
+
+    assert!(first.is_ok());
+    assert!(matches!(second, Err(ScanNowError::AlreadyScanning)));
+    assert!(app.reviews().await.is_empty());
+    scanner.run_prepared(first.ok().unwrap(), now).await;
+    assert_eq!(app.reviews().await.len(), 1);
+    assert!(app.state.claim().is_some());
+}
+
+#[tokio::test]
+async fn a_scan_now_without_a_token_names_the_token_queues_nothing_and_frees_the_flag() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+
+    let refused = app
+        .scanner_with(Arc::new(NoToken))
+        .prepare(None, Utc::now())
+        .await;
+
+    match refused {
+        Err(ScanNowError::Token(reason)) => assert!(reason.contains("token"), "{reason}"),
+        other => panic!("expected a token refusal, got {:?}", other.err()),
+    }
+    assert!(app.reviews().await.is_empty());
+    assert!(app.state.claim().is_some());
+}
+
+#[tokio::test]
+async fn a_scan_now_with_every_repository_at_its_limit_is_refused_and_queues_nothing() {
+    let app = App::new().await;
+    let api = app.watch("api", false).await;
+    let web = app.watch("web", false).await;
+    app.limit(1).await;
+    app.stored(api, 9, ReviewStatus::Draft).await;
+    app.stored(web, 9, ReviewStatus::Draft).await;
+    app.github.open(pull(1, "task/a"));
+
+    let refused = scan_now(&app, None, Utc::now()).await;
+
+    assert_eq!(refused, Err(ScanNowError::DailyLimitReached));
+    assert_eq!(app.numbers().await, [9, 9]);
+    assert!(app.github.seeded.lock().unwrap().is_empty());
+    assert!(app.state.claim().is_some());
+}
+
+#[tokio::test]
+async fn a_scan_now_with_one_repository_under_its_limit_queues_for_that_one_only() {
+    let app = App::new().await;
+    let api = app.watch("api", false).await;
+    app.watch("web", false).await;
+    app.limit(1).await;
+    app.stored(api, 9, ReviewStatus::Draft).await;
+    app.github.open(pull(1, "task/a"));
+
+    scan_now(&app, None, Utc::now()).await.unwrap();
+
+    assert_eq!(app.numbers().await, [1, 9]);
+    assert_eq!(*app.github.seeded.lock().unwrap(), ["web"]);
+}
+
+#[tokio::test]
+async fn a_scan_now_for_an_unknown_repository_fails_and_frees_the_flag() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+
+    let refused = scan_now(&app, Some(Uuid::new_v4()), Utc::now()).await;
+
+    assert_eq!(refused, Err(ScanNowError::UnknownRepository));
+    assert!(app.reviews().await.is_empty());
+    assert!(app.state.claim().is_some());
+}
+
+#[tokio::test]
+async fn a_finished_scan_now_wakes_the_scanner_loop() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+
+    scan_now(&app, None, Utc::now()).await.unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), app.wake.notified())
+        .await
+        .expect("the loop is woken when the scan ends");
 }
