@@ -3,11 +3,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use secrecy::{ExposeSecret, SecretString};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
 use crate::domain::provider::ProviderKind;
-use crate::domain::repository::{Repository, Settings};
+use crate::domain::repository::Repository;
 use crate::domain::review::{IllegalTransition, NewReview, Review, ReviewStatus};
 use crate::platform::port::code_host::{CodeHost, CodeHostError, PullRequest, RepoName};
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
@@ -40,13 +41,12 @@ impl ScanState {
         self.progress().last_started_at
     }
 
-    pub fn claim(self: &Arc<Self>, now: DateTime<Utc>) -> Option<ScanClaim> {
+    pub fn claim(self: &Arc<Self>) -> Option<ScanClaim> {
         let mut progress = self.progress();
         if progress.scanning {
             return None;
         }
         progress.scanning = true;
-        progress.last_started_at = Some(now);
         Some(ScanClaim {
             state: self.clone(),
         })
@@ -86,13 +86,20 @@ pub struct Scan {
     pub host: Arc<dyn CodeHost>,
     pub learn: Learn,
     pub state: Arc<ScanState>,
+    pub wake: Arc<Notify>,
 }
 
 impl Scan {
     pub async fn run(&self, now: DateTime<Utc>) -> Result<(), ScanError> {
-        let _claim = self.state.claim(now).ok_or(ScanError::AlreadyScanning)?;
+        let claim = self.state.claim().ok_or(ScanError::AlreadyScanning)?;
         let scanned = self.every_repository(now).await;
-        self.state.progress().last_finished_at = Some(now);
+        {
+            let mut progress = self.state.progress();
+            progress.last_started_at = Some(now);
+            progress.last_finished_at = Some(now);
+        }
+        drop(claim);
+        self.wake.notify_one();
         Ok(scanned?)
     }
 
@@ -229,55 +236,6 @@ impl Scan {
             }
         }
         reason
-    }
-}
-
-const RETRY_AFTER_UNREADABLE_SETTINGS: TimeDelta = TimeDelta::minutes(5);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Next {
-    RetryIn(TimeDelta),
-    UntilWoken,
-    At(DateTime<Utc>),
-    ScanNow,
-}
-
-pub struct Schedule {
-    pub transactor: Arc<dyn Transactor>,
-    pub store: Arc<dyn Store>,
-}
-
-impl Schedule {
-    pub async fn next(&self, now: DateTime<Utc>, last_started_at: Option<DateTime<Utc>>) -> Next {
-        match self.read().await {
-            Ok(settings) => decide(&settings, now, last_started_at),
-            Err(error) => {
-                tracing::warn!(%error, "the scan settings could not be read");
-                Next::RetryIn(RETRY_AFTER_UNREADABLE_SETTINGS)
-            }
-        }
-    }
-
-    async fn read(&self) -> Result<Settings, StoreError> {
-        let mut tx = self.transactor.begin().await?;
-        let settings = self.store.settings(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(settings)
-    }
-}
-
-fn decide(settings: &Settings, now: DateTime<Utc>, last_started_at: Option<DateTime<Utc>>) -> Next {
-    if !settings.auto_scan {
-        return Next::UntilWoken;
-    }
-    let Some(last) = last_started_at else {
-        return Next::ScanNow;
-    };
-    let due = last + TimeDelta::minutes(i64::from(settings.scan_interval_minutes));
-    if due <= now {
-        Next::ScanNow
-    } else {
-        Next::At(due)
     }
 }
 

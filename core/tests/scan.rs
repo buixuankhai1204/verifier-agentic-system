@@ -27,9 +27,10 @@ use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
-    DrainQueue, Next, ReadScanStatus, Recover, RepositoryScan, ReviewNow, ReviewNowError, Scan,
-    ScanError, ScanState, Schedule,
+    DrainQueue, ReadScanStatus, Recover, RepositoryScan, ReviewNow, ReviewNowError, Scan,
+    ScanError, ScanState,
 };
+use pr_reviewer_core::usecase::schedule::{Next, ScanLoop, Schedule};
 use secrecy::{ExposeSecret, SecretString};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -335,6 +336,7 @@ struct App {
     store: Arc<SqliteStore>,
     github: Arc<GitHub>,
     state: Arc<ScanState>,
+    wake: Arc<tokio::sync::Notify>,
     echoes_the_key: bool,
     _data: TempDir,
 }
@@ -349,6 +351,7 @@ impl App {
             store: Arc::new(store),
             github: Arc::new(GitHub::default()),
             state: Arc::new(ScanState::default()),
+            wake: Arc::new(tokio::sync::Notify::new()),
             echoes_the_key: false,
             _data: data,
         }
@@ -405,6 +408,7 @@ impl App {
                 }),
             },
             state: self.state.clone(),
+            wake: self.wake.clone(),
         }
     }
 
@@ -611,12 +615,15 @@ async fn overlapping_ticks_and_a_restart_never_review_one_head_twice() {
     app.github.open(pull(1, "task/a"));
     app.github.open(pull(2, "task/b"));
 
-    let (first, mut second) = (app.scanner(), app.scanner());
-    second.state = Arc::new(ScanState::default());
+    let (first, second) = (app.scanner(), app.scanner());
     let now = Utc::now();
     let (one, two) = tokio::join!(first.run(now), second.run(now));
-    one.unwrap();
-    two.unwrap();
+    assert_eq!(
+        [one, two].iter().filter(|run| run.is_ok()).count(),
+        1,
+        "exactly one scan runs"
+    );
+    assert_eq!(app.reviews().await.len(), 2);
     let (first, second) = (app.queue(), app.queue());
     let (one, two) = tokio::join!(first.run(), second.run());
     one.unwrap();
@@ -1053,7 +1060,8 @@ async fn a_scan_that_finds_another_running_returns_already_scanning_and_reads_no
     let app = App::new().await;
     app.watch("web", false).await;
     app.github.open(pull(1, "task/a"));
-    let claim = app.state.claim(Utc::now()).unwrap();
+    let claim = app.state.claim().unwrap();
+    assert_eq!(app.state.last_started_at(), None);
     assert_eq!(
         app.scanner().run(Utc::now()).await,
         Err(ScanError::AlreadyScanning)
@@ -1067,12 +1075,11 @@ async fn a_scan_that_finds_another_running_returns_already_scanning_and_reads_no
 #[tokio::test]
 async fn only_one_of_two_claims_made_at_once_succeeds() {
     let state = Arc::new(ScanState::default());
-    let now = Utc::now();
-    let first = state.claim(now);
+    let first = state.claim();
     assert!(first.is_some());
-    assert!(state.claim(now).is_none());
+    assert!(state.claim().is_none());
     drop(first);
-    assert!(state.claim(now).is_some());
+    assert!(state.claim().is_some());
 }
 
 #[tokio::test]
@@ -1080,12 +1087,12 @@ async fn a_scan_that_panics_clears_the_scanning_flag() {
     let state = Arc::new(ScanState::default());
     let held = state.clone();
     let panicked = tokio::spawn(async move {
-        let _claim = held.claim(Utc::now()).unwrap();
+        let _claim = held.claim().unwrap();
         panic!("the scan blew up");
     })
     .await;
     assert!(panicked.is_err());
-    assert!(state.claim(Utc::now()).is_some());
+    assert!(state.claim().is_some());
 }
 
 #[tokio::test]
@@ -1096,5 +1103,43 @@ async fn a_finished_scan_records_its_start_time_and_frees_the_flag() {
     let running = tokio::spawn(async move { scanner.run(started).await });
     running.await.unwrap().unwrap();
     assert_eq!(app.state.last_started_at(), Some(started));
-    assert!(app.state.claim(Utc::now()).is_some());
+    assert!(app.state.claim().is_some());
+}
+
+#[tokio::test]
+async fn a_tick_that_meets_a_running_scan_waits_without_looping_and_resumes_when_it_ends() {
+    let app = App::new().await;
+    app.watch("web", false).await;
+    app.github.open(pull(1, "task/a"));
+    let claim = app.state.claim().unwrap();
+    let scan_loop = Arc::new(ScanLoop {
+        schedule: app.schedule(),
+        scan: app.scanner(),
+        state: app.state.clone(),
+        wake: app.wake.clone(),
+        queued: Arc::new(tokio::sync::Notify::new()),
+    });
+    let ticking = tokio::spawn({
+        let scan_loop = scan_loop.clone();
+        async move { scan_loop.step(Utc::now()).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!ticking.is_finished());
+    assert!(app.reviews().await.is_empty());
+    drop(claim);
+    app.scan().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), ticking)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_start_time_is_recorded_only_when_a_scan_finishes() {
+    let app = App::new().await;
+    let started = Utc::now() - TimeDelta::minutes(3);
+    drop(app.state.claim());
+    assert_eq!(app.state.last_started_at(), None);
+    app.scanner().run(started).await.unwrap();
+    assert_eq!(app.state.last_started_at(), Some(started));
 }
