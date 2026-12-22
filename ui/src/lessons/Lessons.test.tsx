@@ -359,3 +359,55 @@ test('loading is said while the repositories are read', async () => {
 
   expect(screen.getByText('Loading repositories…')).toBeInTheDocument();
 });
+
+test('repositories being read show a busy placeholder and no list', async () => {
+  await show({ list_repositories: never });
+
+  const busy = screen.getByRole('status');
+  expect(busy).toHaveAttribute('aria-busy', 'true');
+  expect(busy).toHaveTextContent('Loading repositories…');
+  expect(screen.queryByLabelText('Lessons of')).not.toBeInTheDocument();
+});
+
+test('lessons being read show a busy placeholder under the heading', async () => {
+  await show({ list_lessons: never });
+
+  const busy = await screen.findByText('Loading lessons…');
+  expect(busy.closest('[aria-busy="true"]')).not.toBeNull();
+  expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+});
+
+test('a status without lessons says so and points to the other statuses', async () => {
+  await show(listOf());
+
+  const message = await screen.findByText('No proposed lesson.');
+  expect(message.closest('.ui-empty')).toHaveTextContent('Choose another status');
+});
+
+test('with no repository the empty state names the next step', async () => {
+  await show({ list_repositories: () => page([]) });
+
+  const message = await screen.findByText('No repository is watched yet.');
+  expect(message.closest('.ui-empty')).toHaveTextContent('Add one in Settings');
+});
+
+test('trying again replaces the error with the placeholder until the answer arrives', async () => {
+  let reads = 0;
+  await show({
+    list_lessons: () => (reads++ === 0 ? Promise.reject('the database is locked') : never()),
+  });
+  await screen.findByRole('alert');
+
+  click('Try again');
+
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  expect(screen.getByText('Loading lessons…')).toBeInTheDocument();
+});
+
+test('each lesson is a card with a chip for its status', async () => {
+  await show({ list_lessons: () => page([lesson('Use early returns', 'accepted')]) });
+
+  const row = await screen.findByRole('listitem', { name: 'Use early returns' });
+  expect(row.querySelector('.ui-card .ui-chip-success')).toHaveTextContent('Accepted');
+});

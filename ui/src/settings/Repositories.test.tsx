@@ -156,3 +156,44 @@ test('a slow earlier read does not replace the list read after adding', async ()
 
   expect(screen.getByRole('form', { name: 'acme/web' })).toBeInTheDocument();
 });
+
+test('a list being read shows a busy placeholder', () => {
+  answer({ list_repositories: never });
+  render(<Repositories />);
+
+  const busy = screen.getByText('Loading repositories…').closest('[aria-busy="true"]');
+  expect(busy).not.toBeNull();
+  expect(busy).toHaveAttribute('role', 'status');
+});
+
+test('an empty list names the next step', async () => {
+  answer({ list_repositories: () => listed([]) });
+  render(<Repositories />);
+
+  const message = await screen.findByText('No repository is watched yet.');
+  expect(message.closest('.ui-empty')).toHaveTextContent('Enter the owner and name above');
+});
+
+test('trying again replaces the error with the placeholder', async () => {
+  let reads = 0;
+  answer({
+    list_repositories: () => (reads++ === 0 ? Promise.reject('the database failed') : never()),
+  });
+  render(<Repositories />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByText('Loading repositories…')).toBeInTheDocument();
+});
+
+test('each repository is a card whose chip follows the auto-post choice', async () => {
+  answer({ list_repositories: () => listed(['web']) });
+  render(<Repositories />);
+
+  const form = await screen.findByRole('form', { name: 'acme/web' });
+  expect(form.closest('.ui-card')).not.toBeNull();
+  expect(within(form).getByText('Asks before posting')).toHaveClass('ui-chip');
+  fireEvent.click(within(form).getByLabelText('Post reviews without asking me'));
+  expect(within(form).getByText('Posts without asking')).toHaveClass('ui-chip-success');
+});
