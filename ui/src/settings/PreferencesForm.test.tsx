@@ -64,7 +64,9 @@ test('a save in progress cannot be sent twice', async () => {
   save();
   save();
 
-  expect(calls.filter((call) => call.command === 'save_preferences')).toHaveLength(1);
+  await waitFor(() =>
+    expect(calls.filter((call) => call.command === 'save_preferences')).toHaveLength(1),
+  );
 });
 
 test('preferences that cannot be read can be tried again', async () => {
@@ -82,25 +84,25 @@ test('preferences that cannot be read can be tried again', async () => {
   expect(await screen.findByLabelText('Token budget per review')).toHaveValue(7);
 });
 
-test('a provider saved elsewhere replaces the loaded preferences and keeps the budget', async () => {
+test('a budget saved after the provider changed elsewhere keeps the new provider and the unsaved edit', async () => {
   let provider = 'anthropic';
   const calls = answer({
     preferences: () => ({ provider, model: 'm', tokenBudget: 5, dailyReviewLimit: 2 }),
     save_preferences: (args) => args,
   });
   render(<PreferencesSection />);
-  await screen.findByLabelText('Token budget per review');
+  fireEvent.change(await screen.findByLabelText('Token budget per review'), {
+    target: { value: '9' },
+  });
 
   provider = 'openai';
   notifySetupChanged();
-  await waitFor(() =>
-    expect(calls.filter((call) => call.command === 'preferences')).toHaveLength(2),
-  );
-  await waitFor(() => save());
+  save();
   await screen.findByText('Preferences saved.');
 
   expect(calls).toContainEqual({
     command: 'save_preferences',
-    args: { provider: 'openai', model: 'm', tokenBudget: 5, dailyReviewLimit: 2 },
+    args: { provider: 'openai', model: 'm', tokenBudget: 9, dailyReviewLimit: 2 },
   });
+  expect(screen.getByLabelText('Token budget per review')).toHaveValue(9);
 });

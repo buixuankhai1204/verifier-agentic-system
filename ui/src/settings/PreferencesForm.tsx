@@ -1,27 +1,20 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
 import { preferences, savePreferences, type Preferences } from './api';
 import { done, failed, Status, type Outcome } from '../ui/Status';
-import { useSetupChanged } from '../onboarding/setupChanged';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { useLoaded } from '../ui/useLoaded';
 
 const LARGEST_LIMIT = 4_294_967_295;
 
 export function PreferencesSection() {
-  const { loaded, reload, retry } = useLoaded(preferences);
-  useSetupChanged(reload);
+  const { loaded, retry } = useLoaded(preferences);
 
   return (
     <section aria-labelledby="preferences-heading">
       <h2 id="preferences-heading">Review preferences</h2>
       {loaded.status === 'loading' ? <p>Loading preferences…</p> : null}
       {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
-      {loaded.status === 'ready' ? (
-        <PreferencesForm
-          key={`${loaded.value.provider}/${loaded.value.model}`}
-          initial={loaded.value}
-        />
-      ) : null}
+      {loaded.status === 'ready' ? <PreferencesForm initial={loaded.value} /> : null}
     </section>
   );
 }
@@ -47,8 +40,9 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
     setBusy(true);
     setOutcome(null);
     try {
+      const latest = await preferences();
       const saved = await savePreferences({
-        ...initial,
+        ...latest,
         tokenBudget: Number(edited.tokenBudget),
         dailyReviewLimit: Number(edited.dailyReviewLimit),
       });

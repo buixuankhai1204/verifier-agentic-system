@@ -75,3 +75,27 @@ test('a checklist link opens settings and focuses the field', async () => {
     }),
   ).toHaveAttribute('aria-current', 'page');
 });
+
+test('a checklist link focuses the field when settings is already open', async () => {
+  answer();
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Add repository' }));
+
+  expect(screen.getByLabelText('Owner')).toHaveFocus();
+});
+
+test('a later navigation click does not move focus back to a checklist field', async () => {
+  answer();
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add repository' }));
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
+
+  expect(screen.getByLabelText('Owner')).not.toHaveFocus();
+  expect(screen.getByRole('main')).toHaveFocus();
+});

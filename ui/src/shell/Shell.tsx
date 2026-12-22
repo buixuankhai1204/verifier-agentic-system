@@ -16,17 +16,16 @@ type ViewId = (typeof views)[number]['id'];
 export function Shell() {
   const [view, setView] = useState<ViewId>('reviews');
   const main = useRef<HTMLElement>(null);
-  const pending = useRef<SetupTarget | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ target: SetupTarget } | null>(null);
 
   useEffect(() => {
-    if (pending.current === null) return;
-    document.querySelector<HTMLElement>(`[data-setup="${pending.current}"]`)?.focus();
-    pending.current = null;
-  });
+    if (focusRequest === null) return;
+    document.querySelector<HTMLElement>(`[data-setup="${focusRequest.target}"]`)?.focus();
+  }, [focusRequest]);
 
-  function openSetup(next: SetupTarget) {
-    pending.current = next;
+  function openSetup(target: SetupTarget) {
     setView('settings');
+    setFocusRequest({ target });
   }
 
   function open(next: ViewId) {
