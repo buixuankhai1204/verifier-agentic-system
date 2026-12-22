@@ -2,12 +2,12 @@
 id: 51-multi-provider-agentic-ui
 title: Polished agentic UI and multi-provider AI
 issue: 51
-status: in-review
+status: running
 merge_policy: auto
 services: [pr-reviewer]
-approved_by:
-approved_at:
-approved_spec_sha:
+approved_by: buixuankhai1204
+approved_at: 2026-12-22T03:46:19Z
+approved_spec_sha: ddccb2cf206443136218e6ba4b4f84c4b836a48b
 ---
 
 # Polished agentic UI and multi-provider AI
