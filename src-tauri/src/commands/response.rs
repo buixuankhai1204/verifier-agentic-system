@@ -41,6 +41,11 @@ pub struct PreferencesResponse {
     model: String,
     token_budget: u64,
     daily_review_limit: u32,
+    scan_interval_minutes: u32,
+    auto_scan: bool,
+    smart_routing: bool,
+    model_low: String,
+    model_high: String,
 }
 
 impl From<Settings> for PreferencesResponse {
@@ -50,6 +55,11 @@ impl From<Settings> for PreferencesResponse {
             model: settings.model,
             token_budget: settings.token_budget,
             daily_review_limit: settings.daily_review_limit,
+            scan_interval_minutes: settings.scan_interval_minutes,
+            auto_scan: settings.auto_scan,
+            smart_routing: settings.smart_routing,
+            model_low: settings.model_low,
+            model_high: settings.model_high,
         }
     }
 }

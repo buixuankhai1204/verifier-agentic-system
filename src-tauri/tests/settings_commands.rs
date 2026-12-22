@@ -27,6 +27,7 @@ struct Shell {
     ai: MockHttpClient,
     data: TempDir,
     responses: Vec<String>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Shell {
@@ -48,6 +49,7 @@ impl Shell {
                 .unwrap(),
         );
         let secrets = Keychain::with_store(keyring_core::mock::Store::new().unwrap());
+        let wake = Arc::new(tokio::sync::Notify::new());
         let app = mock_builder()
             .invoke_handler(handler())
             .build(mock_context(noop_assets()))
@@ -62,6 +64,7 @@ impl Shell {
             Arc::new(secrets),
             store.clone(),
             store,
+            wake.clone(),
         ));
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
@@ -71,6 +74,7 @@ impl Shell {
             ai,
             data,
             responses: Vec::new(),
+            wake,
         }
     }
 
@@ -230,7 +234,11 @@ async fn preferences_and_repository_changes_are_read_back() {
     );
     assert_eq!(
         preferences,
-        json!({"provider": "anthropic", "model": "m-2", "tokenBudget": 10, "dailyReviewLimit": 3})
+        json!({
+            "provider": "anthropic", "model": "m-2", "tokenBudget": 10, "dailyReviewLimit": 3,
+            "scanIntervalMinutes": 5, "autoScan": true, "smartRouting": false,
+            "modelLow": "", "modelHigh": ""
+        })
     );
     assert_eq!(again, Err(json!("this repository is already watched")));
 }
@@ -381,4 +389,96 @@ async fn preferences_carry_the_provider_and_an_unknown_one_changes_nothing() {
     assert_eq!(read["provider"], json!("gemini"));
     assert!(unknown.is_err());
     assert!(unknown_key.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scan_and_routing_preferences_round_trip_and_wake_the_scanner() {
+    let github = github_answering(200).await;
+    let mut shell = Shell::start(&github).await;
+
+    let saved = shell
+        .call(
+            "save_preferences",
+            json!({
+                "model": "mid", "tokenBudget": 10, "dailyReviewLimit": 3,
+                "scanIntervalMinutes": 30, "autoScan": false, "smartRouting": true,
+                "modelLow": "small", "modelHigh": "large"
+            }),
+        )
+        .unwrap();
+    let read = shell.call("preferences", json!({})).unwrap();
+    let kept = shell
+        .call(
+            "save_preferences",
+            json!({"model": "mid", "tokenBudget": 11, "dailyReviewLimit": 3}),
+        )
+        .unwrap();
+
+    let expected = json!({
+        "provider": "anthropic", "model": "mid", "tokenBudget": 10, "dailyReviewLimit": 3,
+        "scanIntervalMinutes": 30, "autoScan": false, "smartRouting": true,
+        "modelLow": "small", "modelHigh": "large"
+    });
+    assert_eq!(saved, expected);
+    assert_eq!(read, expected);
+    assert_eq!(kept["scanIntervalMinutes"], json!(30));
+    assert_eq!(kept["modelHigh"], json!("large"));
+    tokio::time::timeout(std::time::Duration::from_secs(1), shell.wake.notified())
+        .await
+        .expect("a valid save wakes the scanner");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_preference_changes_nothing_and_does_not_wake_the_scanner() {
+    let github = github_answering(200).await;
+    let mut shell = Shell::start(&github).await;
+    let before = shell.call("preferences", json!({})).unwrap();
+    let base = json!({"model": "mid", "tokenBudget": 10, "dailyReviewLimit": 3});
+
+    let refusals: Vec<_> = [
+        json!({"scanIntervalMinutes": 0}),
+        json!({"scanIntervalMinutes": 1441}),
+        json!({"smartRouting": true, "modelLow": "small", "modelHigh": " "}),
+        json!({"smartRouting": true}),
+    ]
+    .into_iter()
+    .map(|extra| {
+        let mut arguments = base.clone();
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        shell.call("save_preferences", arguments)
+    })
+    .collect();
+    let after = shell.call("preferences", json!({})).unwrap();
+    let blank_models_with_routing_off = shell
+        .call(
+            "save_preferences",
+            json!({"model": "mid", "tokenBudget": 10, "dailyReviewLimit": 3, "smartRouting": false, "modelLow": "", "modelHigh": ""}),
+        )
+        .unwrap();
+
+    assert_eq!(
+        refusals[0],
+        Err(json!(
+            "the scan interval must be between 1 and 1440 minutes"
+        ))
+    );
+    assert_eq!(refusals[1], refusals[0]);
+    assert!(refusals[2].is_err() && refusals[3].is_err());
+    assert_eq!(before, after);
+    assert_eq!(blank_models_with_routing_off["smartRouting"], json!(false));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), shell.wake.notified())
+            .await
+            .is_ok(),
+        "only the final valid save left a permit"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), shell.wake.notified())
+            .await
+            .is_err(),
+        "the refused saves woke nothing"
+    );
 }
