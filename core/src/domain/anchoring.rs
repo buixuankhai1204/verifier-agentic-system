@@ -212,7 +212,7 @@ impl ChangedLines {
     }
 }
 
-fn hunk_start(header: &str) -> Option<(u32, u32)> {
+pub(super) fn hunk_start(header: &str) -> Option<(u32, u32)> {
     let start = |sign| {
         let range = header
             .split_whitespace()
