@@ -10,4 +10,4 @@ __pycache__/
 ui/test-results/
 ui/playwright-report/
 src-tauri/gen/
-evidence/
+/evidence/

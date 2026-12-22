@@ -1,11 +1,51 @@
 name: ${COMPOSE_PROJECT_NAME:-jarvis-checks}
 
+x-rust: &rust
+  build:
+    context: docker
+    dockerfile: rust.Dockerfile
+  working_dir: /work
+  environment:
+    CARGO_TARGET_DIR: /cache/target
+    CARGO_HOME: /cache/cargo
+    CARGO_TERM_COLOR: always
+    CARGO_BUILD_JOBS: "2"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+  volumes:
+    - source:/work
+    - rust-cache:/cache
+
+x-ui: &ui
+  build:
+    context: docker
+    dockerfile: ui.Dockerfile
+  working_dir: /work/ui
+  volumes:
+    - source:/work
+    - ui-node-modules:/work/ui/node_modules
+
 services:
-  rust:
-    build:
-      context: docker
-      dockerfile: rust.Dockerfile
+  sync:
+    image: busybox:1.37
     working_dir: /work
+    network_mode: none
+    volumes:
+      - source:/work
+    command:
+      - sh
+      - -ec
+      - |
+        find /work -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+        tar -x -f - -C /work
+
+  rust-fetch:
+    <<: *rust
+    command: cargo fetch --locked
+
+  rust:
+    <<: *rust
+    network_mode: none
     environment:
       CARGO_TARGET_DIR: /cache/target
       CARGO_HOME: /cache/cargo
@@ -13,9 +53,7 @@ services:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-    volumes:
-      - .:/work
-      - rust-cache:/cache
+      CARGO_NET_OFFLINE: "true"
     command:
       - sh
       - -ec
@@ -24,24 +62,31 @@ services:
         cargo clippy --locked -p pr-reviewer-core --all-targets -- -D warnings
         cargo test --locked -p pr-reviewer-core
 
+  ui-install:
+    <<: *ui
+    command:
+      - sh
+      - -ec
+      - |
+        node -v
+        npm ci --ignore-scripts
+
   ui:
-    build:
-      context: docker
-      dockerfile: ui.Dockerfile
-    working_dir: /work/ui
+    <<: *ui
+    network_mode: none
     environment:
       CI: "true"
       E2E_PORT: "4173"
       E2E_EVIDENCE_DIR: /evidence
     volumes:
-      - .:/work
+      - source:/work
       - ui-node-modules:/work/ui/node_modules
-      - ${E2E_EVIDENCE_HOST_DIR:-./evidence}:/evidence
+      - ${E2E_EVIDENCE_HOST_DIR:?set by scripts/check-in-docker.sh}:/evidence
     command:
       - sh
       - -ec
       - |
-        npm ci
+        node -v
         npm run build
         npm run lint
         npm run format:check
@@ -50,5 +95,6 @@ services:
         npm run e2e
 
 volumes:
+  source:
   rust-cache:
   ui-node-modules:
