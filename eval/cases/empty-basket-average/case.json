@@ -10,5 +10,23 @@
         6
       ]
     }
+  ],
+  "cause": [
+    {
+      "path": "shop/basket.py",
+      "lines": [
+        6,
+        6
+      ]
+    }
+  ],
+  "fix": [
+    {
+      "path": "shop/basket.py",
+      "lines": [
+        5,
+        5
+      ]
+    }
   ]
 }
