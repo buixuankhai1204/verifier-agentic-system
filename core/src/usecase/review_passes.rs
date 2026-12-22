@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -315,6 +315,11 @@ impl Comment {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct Groups {
+    groups: Vec<Vec<usize>>,
+}
+
 struct Confirmed<Step> {
     id: usize,
     suspect: Suspect,
@@ -371,6 +376,160 @@ impl Session<'_> {
             .ask(task, material, prompts::candidates_schema())
             .await?;
         Ok(found.candidates)
+    }
+
+    async fn join_repeats(
+        &mut self,
+        checked: &mut [(Value, Vec<Confirmed<TrailStep>>)],
+        diffs: &[FileDiff<'_>],
+        rejected: &mut Vec<DroppedCandidate>,
+    ) -> Result<(), ReviewPassError> {
+        let clusters = sharing_places(checked.iter().flat_map(|(_, findings)| findings));
+        if clusters.is_empty() {
+            return Ok(());
+        }
+        let listed: Vec<Value> = checked
+            .iter()
+            .flat_map(|(_, findings)| findings)
+            .filter(|finding| clusters.iter().any(|ids| ids.contains(&finding.id)))
+            .map(presented)
+            .collect();
+        let answer: Result<Groups, ReviewPassError> = self
+            .ask(
+                prompts::MERGE,
+                &json!({ "findings": listed }),
+                prompts::groups_schema(),
+            )
+            .await;
+        match answer {
+            Ok(answer) => join(checked, &answer.groups, &clusters, diffs, rejected),
+            Err(error @ ReviewPassError::Mirror(_)) => return Err(error),
+            Err(_) => tracing::warn!("the merge pass failed, every finding is kept"),
+        }
+        Ok(())
+    }
+}
+
+fn presented(finding: &Confirmed<TrailStep>) -> Value {
+    json!({
+        "id": finding.id,
+        "candidate": {
+            "severity": finding.suspect.severity,
+            "scenario": finding.suspect.scenario,
+            "body": finding.suspect.body,
+        },
+        "why_confirmed": finding.reason,
+        "unclear_intent": finding.unclear_intent,
+        "trail": finding.trail.iter().map(shown).collect::<Vec<_>>(),
+    })
+}
+
+type Spot<'a> = (&'a str, u32, bool);
+
+fn spot(step: &TrailStep) -> Spot<'_> {
+    (&step.path, step.line, step.side == DiffSide::Left)
+}
+
+fn sharing_places<'a>(findings: impl Iterator<Item = &'a Confirmed<TrailStep>>) -> Vec<Vec<usize>> {
+    let mut clusters: Vec<(HashSet<Spot<'a>>, Vec<usize>)> = Vec::new();
+    for finding in findings {
+        let mut spots: HashSet<_> = finding
+            .trail
+            .iter()
+            .filter(|step| step.checked)
+            .map(spot)
+            .collect();
+        let mut ids = vec![finding.id];
+        clusters.retain_mut(|(held, members)| {
+            let apart = held.is_disjoint(&spots);
+            if !apart {
+                spots.extend(held.drain());
+                ids.append(members);
+            }
+            apart
+        });
+        clusters.push((spots, ids));
+    }
+    clusters
+        .into_iter()
+        .map(|(_, ids)| ids)
+        .filter(|ids| ids.len() > 1)
+        .collect()
+}
+
+fn gravity(finding: &Confirmed<TrailStep>) -> u8 {
+    if finding.unclear_intent {
+        return 3;
+    }
+    match finding.suspect.severity {
+        Level::Blocker => 0,
+        Level::ShouldFix => 1,
+        Level::Nit => 2,
+        Level::Question => 3,
+    }
+}
+
+fn join(
+    checked: &mut [(Value, Vec<Confirmed<TrailStep>>)],
+    groups: &[Vec<usize>],
+    clusters: &[Vec<usize>],
+    diffs: &[FileDiff<'_>],
+    rejected: &mut Vec<DroppedCandidate>,
+) {
+    for group in groups {
+        for cluster in clusters {
+            let mut members: Vec<(u8, usize)> = checked
+                .iter()
+                .flat_map(|(_, findings)| findings)
+                .filter(|finding| group.contains(&finding.id) && cluster.contains(&finding.id))
+                .map(|finding| (gravity(finding), finding.id))
+                .collect();
+            members.sort_unstable();
+            let Some((&(_, kept), repeats)) = members.split_first() else {
+                continue;
+            };
+            let mut places = Vec::new();
+            for &(_, id) in repeats {
+                let Some(repeat) = take(checked, id) else {
+                    continue;
+                };
+                let mut candidate = repeat.suspect.into_candidate();
+                candidate.location = trail_location(&repeat.trail, diffs);
+                rejected.push(DroppedCandidate {
+                    candidate,
+                    reason: "the same problem as another finding".to_owned(),
+                });
+                places.extend(repeat.trail);
+            }
+            if let Some(finding) = checked
+                .iter_mut()
+                .flat_map(|(_, findings)| findings)
+                .find(|finding| finding.id == kept)
+            {
+                add_places(&mut finding.trail, places);
+            }
+        }
+    }
+}
+
+fn take(
+    checked: &mut [(Value, Vec<Confirmed<TrailStep>>)],
+    id: usize,
+) -> Option<Confirmed<TrailStep>> {
+    checked.iter_mut().find_map(|(_, findings)| {
+        let at = findings.iter().position(|finding| finding.id == id)?;
+        Some(findings.remove(at))
+    })
+}
+
+fn add_places(trail: &mut Vec<TrailStep>, places: Vec<TrailStep>) {
+    for place in places {
+        let listed = trail
+            .iter()
+            .any(|step| spot(step) == spot(&place) && step.checked == place.checked);
+        if !listed && trail.len() < TRAIL_PLACES {
+            trail.push(place);
+        }
     }
 }
 
@@ -527,24 +686,16 @@ impl ReviewPasses {
         }
         tracing::debug!(moved, unchecked, "checked the places of the findings");
 
+        session
+            .join_repeats(&mut checked, &diffs, &mut rejected)
+            .await?;
+
         let mut candidates = Vec::new();
         for (material, kept) in checked {
-            let listed: Vec<Value> = kept
-                .iter()
-                .map(|finding| {
-                    json!({
-                        "id": finding.id,
-                        "candidate": {
-                            "severity": finding.suspect.severity,
-                            "scenario": finding.suspect.scenario,
-                            "body": finding.suspect.body,
-                        },
-                        "why_confirmed": finding.reason,
-                        "unclear_intent": finding.unclear_intent,
-                        "trail": finding.trail.iter().map(shown).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let listed: Vec<Value> = kept.iter().map(presented).collect();
             let written: Comments = session
                 .ask(
                     prompts::WRITE,
@@ -2290,5 +2441,419 @@ mod tests {
 
         assert!(outcome.is_ok());
         assert_eq!(attempts.load(Ordering::SeqCst), 24);
+    }
+
+    type Merge = fn(&[Message]) -> Result<Reply, AiError>;
+
+    fn numbered_file() -> String {
+        (1..=12).map(|line| format!("line{line:04}\n")).collect()
+    }
+
+    fn at(role: &str, line: i64) -> Value {
+        quoted(role, "src/a.rs", line, "right", &format!("line{line:04}"))
+    }
+
+    fn graded(severity: &str, body: &str) -> Value {
+        let mut suspect = suspect(body);
+        suspect["severity"] = json!(severity);
+        suspect
+    }
+
+    fn judged(id: usize, trail: Vec<Value>) -> Value {
+        let mut verdict = verdict(id, true);
+        verdict["trail"] = Value::Array(trail);
+        verdict
+    }
+
+    fn merging(
+        hunted: Vec<Value>,
+        verdicts: Vec<Value>,
+        merge: impl Fn(&[Message]) -> Result<Reply, AiError> + Send + Sync + 'static,
+    ) -> Arc<Model> {
+        Model::new(move |task, history| {
+            if task.starts_with(prompts::MERGE) {
+                merge(history)
+            } else if task.starts_with(prompts::DISPROVE) {
+                text(json!({ "verdicts": verdicts }))
+            } else if task.starts_with(prompts::WRITE) {
+                let comments: Vec<Value> = (1..=verdicts.len())
+                    .map(|id| comment(id, &format!("I see problem {id}.")))
+                    .collect();
+                text(json!({ "comments": comments }))
+            } else if task.starts_with(&prompts::hunt(&prompts::LENSES[0])) {
+                text(json!({ "candidates": hunted }))
+            } else {
+                text(json!({ "candidates": [] }))
+            }
+        })
+    }
+
+    fn grouping(groups: Value) -> impl Fn(&[Message]) -> Result<Reply, AiError> + Send + Sync {
+        move |_| text(json!({ "groups": groups }))
+    }
+
+    async fn joined_within(
+        model: &Arc<Model>,
+        budget: &mut TokenBudget,
+    ) -> Result<PassOutcome, ReviewPassError> {
+        let patch: String = (1..=12).map(|line| format!("\n+line{line:04}")).collect();
+        run_with(
+            model,
+            holding(&numbered_file()),
+            &patched(&format!("@@ -0,0 +1,12 @@{patch}")),
+            budget,
+            &mut RunReport::default(),
+        )
+        .await
+    }
+
+    async fn joined(model: &Arc<Model>) -> PassOutcome {
+        joined_within(model, &mut TokenBudget::new(1_000_000))
+            .await
+            .unwrap()
+    }
+
+    fn places(finding: &PlacedFinding) -> Vec<(TrailRole, u32)> {
+        finding
+            .trail
+            .iter()
+            .map(|step| (step.role, step.line))
+            .collect()
+    }
+
+    fn sharing_two() -> (Vec<Value>, Vec<Value>) {
+        (
+            vec![suspect("panics"), suspect("also panics")],
+            vec![
+                judged(1, vec![at("cause", 1), at("fix", 2)]),
+                judged(2, vec![at("cause", 1), at("fix", 3)]),
+            ],
+        )
+    }
+
+    #[tokio::test]
+    async fn two_chunks_reporting_one_cause_give_one_comment_naming_both_fix_places() {
+        let filler = "x".repeat(150_000);
+        let file = format!("total()\nfix_a()\nfix_b()\n{filler}");
+        let patch = format!("@@ -0,0 +1,4 @@\n+total()\n+fix_a()\n+fix_b()\n+{filler}");
+        let hunts = AtomicUsize::new(0);
+        let fix = |line: i64, text: &str| quoted("fix", "src/a.rs", line, "right", text);
+        let verdicts = vec![
+            judged(1, vec![cause(1), fix(2, "fix_a()")]),
+            judged(2, vec![cause(1), fix(3, "fix_b()")]),
+        ];
+        let model = Model::new(move |task, _| {
+            if task.starts_with(prompts::MERGE) {
+                text(json!({ "groups": [[1, 2]] }))
+            } else if task.starts_with(prompts::DISPROVE) {
+                text(json!({ "verdicts": verdicts }))
+            } else if task.starts_with(prompts::WRITE) {
+                text(json!({ "comments": [comment(1, "I see a panic."), comment(2, "Again.")] }))
+            } else if task.starts_with(&prompts::hunt(&prompts::LENSES[0])) {
+                let chunk = hunts.fetch_add(1, Ordering::SeqCst);
+                text(json!({ "candidates": [suspect(["panics", "also panics"][chunk])] }))
+            } else {
+                text(json!({ "candidates": [] }))
+            }
+        });
+        let mut asked = request();
+        asked.files = vec![
+            changed("src/a.rs", Some(patch.clone())),
+            changed("src/b.rs", Some(patch)),
+        ];
+
+        let outcome = run_with(
+            &model,
+            holding(&file),
+            &asked,
+            &mut TokenBudget::new(1_000_000),
+            &mut RunReport::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.findings.len(), 1);
+        assert_eq!(
+            places(&outcome.findings[0]),
+            [
+                (TrailRole::Cause, 1),
+                (TrailRole::Fix, 2),
+                (TrailRole::Fix, 3)
+            ]
+        );
+        assert_eq!(outcome.rejected.len(), 1);
+        let repeat = &outcome.rejected[0];
+        assert_eq!(repeat.reason, "the same problem as another finding");
+        assert_eq!(repeat.candidate.body, "also panics");
+        assert!(repeat.candidate.trail.is_empty());
+        assert_eq!(repeat.candidate.location.as_ref().unwrap().line, 1);
+        let tasks = model.tasks();
+        let after_disproof: Vec<bool> = tasks[14..]
+            .iter()
+            .map(|task| task.starts_with(prompts::MERGE))
+            .collect();
+        assert_eq!(after_disproof, [true, false]);
+        assert!(tasks[15].starts_with(prompts::WRITE));
+    }
+
+    #[tokio::test]
+    async fn the_merge_pass_is_sent_only_the_findings_that_share_a_checked_place() {
+        let model = merging(
+            vec![suspect("a"), suspect("b"), suspect("c")],
+            vec![
+                judged(1, vec![at("cause", 1)]),
+                judged(2, vec![at("cause", 2)]),
+                judged(3, vec![at("breaks", 1)]),
+            ],
+            grouping(json!([])),
+        );
+
+        let outcome = joined(&model).await;
+
+        let sent: Vec<Value> = model.material(7)["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["id"].clone())
+            .collect();
+        assert_eq!(sent, [json!(1), json!(3)]);
+        assert_eq!(outcome.findings.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn no_extra_call_is_made_when_no_checked_place_is_shared() {
+        let invented = quoted("through", "src/a.rs", 9, "right", "nowhere()");
+        let model = merging(
+            vec![suspect("a"), suspect("b")],
+            vec![
+                judged(1, vec![at("cause", 1), at("through", 1), invented.clone()]),
+                judged(2, vec![at("cause", 2), invented]),
+            ],
+            grouping(json!([[1, 2]])),
+        );
+
+        let outcome = joined(&model).await;
+
+        assert_eq!(model.tasks().len(), 8);
+        assert!(model.tasks()[7].starts_with(prompts::WRITE));
+        assert_eq!(outcome.findings.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_group_keeps_its_most_severe_finding_and_the_lowest_id_on_a_tie() {
+        let mut unsure = judged(1, vec![at("cause", 1)]);
+        unsure["unclear_intent"] = json!(true);
+        for (severities, first, kept) in [
+            (["nit", "blocker", "blocker"], None, "b"),
+            (["nit", "question", "should_fix"], None, "c"),
+            (["should_fix", "should_fix", "should_fix"], None, "a"),
+            (["blocker", "nit", "nit"], Some(unsure), "b"),
+        ] {
+            let mut verdicts: Vec<Value> =
+                (1..=3).map(|id| judged(id, vec![at("cause", 1)])).collect();
+            if let Some(first) = first {
+                verdicts[0] = first;
+            }
+            let model = merging(
+                severities
+                    .iter()
+                    .zip(["a", "b", "c"])
+                    .map(|(severity, body)| graded(severity, body))
+                    .collect(),
+                verdicts,
+                grouping(json!([[3, 2, 1]])),
+            );
+
+            let outcome = joined(&model).await;
+
+            assert_eq!(outcome.findings.len(), 1, "{severities:?}");
+            let id = ["a", "b", "c"]
+                .iter()
+                .position(|body| *body == kept)
+                .unwrap()
+                + 1;
+            assert!(
+                outcome.findings[0]
+                    .body
+                    .starts_with(&format!("I see problem {id}.")),
+                "{severities:?}"
+            );
+            assert_eq!(outcome.rejected.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_kept_finding_gains_the_other_places_up_to_eight_in_all() {
+        let through = |lines: std::ops::RangeInclusive<i64>| {
+            lines.map(|line| at("through", line)).collect::<Vec<_>>()
+        };
+        let model = merging(
+            vec![suspect("a"), suspect("b")],
+            vec![judged(1, through(1..=6)), judged(2, through(5..=12))],
+            grouping(json!([[1, 2]])),
+        );
+
+        let outcome = joined(&model).await;
+
+        let lines: Vec<u32> = places(&outcome.findings[0])
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(lines, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[tokio::test]
+    async fn unknown_ids_and_findings_that_share_no_place_are_never_joined() {
+        let model = merging(
+            vec![suspect("a"), suspect("b"), suspect("c"), suspect("d")],
+            vec![
+                judged(1, vec![at("cause", 1)]),
+                judged(2, vec![at("cause", 1)]),
+                judged(3, vec![at("cause", 2)]),
+                judged(4, vec![at("cause", 2)]),
+            ],
+            grouping(json!([[99, 2, 3], [0], [], [4, 77]])),
+        );
+
+        let outcome = joined(&model).await;
+
+        assert_eq!(outcome.findings.len(), 4);
+        assert!(outcome.rejected.is_empty());
+    }
+
+    #[tokio::test]
+    async fn groups_that_name_a_finding_twice_drop_it_once() {
+        let model = merging(
+            vec![suspect("a"), suspect("b"), suspect("c")],
+            (1..=3).map(|id| judged(id, vec![at("cause", 1)])).collect(),
+            grouping(json!([[1, 2, 2], [2, 3]])),
+        );
+
+        let outcome = joined(&model).await;
+
+        assert_eq!(outcome.findings.len(), 2);
+        assert_eq!(outcome.rejected.len(), 1);
+    }
+
+    #[test]
+    fn findings_linked_through_a_third_are_in_one_cluster() {
+        let finding = |id: usize, lines: &[u32]| Confirmed {
+            id,
+            suspect: serde_json::from_value(suspect("a")).unwrap(),
+            unclear_intent: false,
+            reason: String::new(),
+            trail: lines
+                .iter()
+                .map(|&line| TrailStep {
+                    role: TrailRole::Through,
+                    path: "src/a.rs".to_owned(),
+                    line,
+                    side: DiffSide::Right,
+                    checked: true,
+                })
+                .collect(),
+        };
+        let findings = [
+            finding(1, &[1, 5]),
+            finding(2, &[3]),
+            finding(3, &[9]),
+            finding(4, &[1, 3]),
+            finding(5, &[5]),
+        ];
+
+        let mut clusters = sharing_places(findings.iter());
+
+        clusters.iter_mut().for_each(|ids| ids.sort_unstable());
+        assert_eq!(clusters, [[1, 2, 4, 5]]);
+    }
+
+    #[tokio::test]
+    async fn a_merge_pass_that_fails_or_cannot_be_read_keeps_every_finding() {
+        let failures: [Merge; 4] = [
+            |_| Err(AiError::Network("reset".to_owned())),
+            |_| text(json!({ "findings": [] })),
+            |_| {
+                let mut reply = text(json!(null))?;
+                reply.stop = StopReason::Refusal(None);
+                Ok(reply)
+            },
+            |_| {
+                let mut reply = text(json!(null))?;
+                reply.stop = StopReason::CutOff;
+                Ok(reply)
+            },
+        ];
+        for failure in failures {
+            let (hunted, verdicts) = sharing_two();
+            let model = merging(hunted, verdicts, failure);
+
+            let outcome = joined(&model).await;
+
+            assert_eq!(model.tasks().len(), 9);
+            assert_eq!(outcome.findings.len(), 2);
+            assert!(outcome.rejected.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_merge_pass_counts_against_the_token_budget_of_the_review() {
+        let (hunted, verdicts) = sharing_two();
+        let model = merging(hunted, verdicts, grouping(json!([[1, 2]])));
+        let mut budget = TokenBudget::new(80);
+
+        let result = joined_within(&model, &mut budget).await;
+
+        assert_eq!(result, Err(AgentLoopError::BudgetExhausted.into()));
+        assert_eq!(model.tasks().len(), 8);
+        assert!(model.tasks()[7].starts_with(prompts::MERGE));
+        assert_eq!(budget.used().total(), 80);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repository_lost_during_the_merge_pass_fails_the_passes_before_writing() {
+        let (hunted, verdicts) = sharing_two();
+        let model = merging(hunted, verdicts, |history| {
+            if history.len() > 1 {
+                return text(json!({ "groups": [] }));
+            }
+            let mut reply = text(json!(null))?;
+            reply.stop = StopReason::ToolUse;
+            reply.tool_calls = vec![ToolCall {
+                id: "1".to_owned(),
+                name: "read_file".to_owned(),
+                input: json!({ "path": "gone.rs" }),
+            }];
+            Ok(reply)
+        });
+        let mut reader = MockCodeReader::new();
+        reader
+            .expect_read_file()
+            .returning(|_, _, path, first_line| {
+                if path == "gone.rs" {
+                    return Err(CodeReaderError::Unreachable("no route".to_owned()));
+                }
+                let lines: Vec<String> = numbered_file()
+                    .lines()
+                    .skip(first_line - 1)
+                    .map(str::to_owned)
+                    .collect();
+                Ok(FileContent {
+                    text: lines.join("\n"),
+                    note: None,
+                })
+            });
+
+        let result = placed(&model, reader, "@@ -0,0 +1 @@\n+line0001").await;
+
+        assert!(
+            matches!(result, Err(ReviewPassError::Mirror(_))),
+            "{result:?}"
+        );
+        assert!(
+            !model
+                .tasks()
+                .iter()
+                .any(|task| task.starts_with(prompts::WRITE))
+        );
     }
 }
