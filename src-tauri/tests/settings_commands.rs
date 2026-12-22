@@ -294,7 +294,7 @@ async fn a_key_is_checked_only_with_its_provider_and_kept_under_that_provider() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rejected_provider_key_stores_nothing_and_a_deleted_one_is_gone() {
+async fn a_rejected_provider_key_is_refused_with_the_reason_and_not_kept() {
     let github = github_answering(200).await;
     let gemini = MockServer::start().await;
     Mock::given(method("GET"))
@@ -302,21 +302,58 @@ async fn a_rejected_provider_key_stores_nothing_and_a_deleted_one_is_gone() {
         .mount(&gemini)
         .await;
     let mut shell = Shell::start_with(&github, &MockServer::start().await, &gemini).await;
+    let key = ["gemini", "value", "under", "test"].join("-");
 
     let rejected = shell.call(
         "save_token",
-        json!({"kind": "aiKey", "provider": "gemini", "token": "nope"}),
+        json!({"kind": "aiKey", "provider": "gemini", "token": key}),
     );
     let saved = shell.call("saved_tokens", json!({})).unwrap();
+
+    assert_eq!(rejected, Err(json!("the AI provider rejected the key")));
+    assert_eq!(
+        saved["aiKeys"],
+        json!({"anthropic": false, "openai": false, "gemini": false})
+    );
+    assert!(shell.responses.iter().all(|reply| !reply.contains(&key)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_one_providers_key_leaves_the_other_providers_keys() {
+    let github = github_answering(200).await;
+    let accepting = || async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [], "models": []})),
+            )
+            .mount(&server)
+            .await;
+        server
+    };
+    let (openai, gemini) = (accepting().await, accepting().await);
+    let mut shell = Shell::start_with(&github, &openai, &gemini).await;
+    for provider in ["openai", "gemini"] {
+        shell
+            .call(
+                "save_token",
+                json!({"kind": "aiKey", "provider": provider, "token": "fine"}),
+            )
+            .unwrap();
+    }
+
     shell
         .call(
             "delete_token",
             json!({"kind": "aiKey", "provider": "gemini"}),
         )
         .unwrap();
+    let saved = shell.call("saved_tokens", json!({})).unwrap();
 
-    assert!(rejected.is_err());
-    assert_eq!(saved["aiKeys"]["gemini"], json!(false));
+    assert_eq!(
+        saved["aiKeys"],
+        json!({"anthropic": false, "openai": true, "gemini": false})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
