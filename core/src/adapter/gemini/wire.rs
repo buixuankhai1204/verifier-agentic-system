@@ -79,18 +79,23 @@ fn contents(history: &[Message]) -> Vec<Value> {
                 let parts: Vec<Value> = results
                     .iter()
                     .map(|result| {
-                        let name = calls
-                            .iter()
-                            .find(|(id, _)| *id == result.call_id)
-                            .map(|(_, name)| name.clone())
+                        let call = calls.iter().find(|call| call.id == result.call_id).cloned();
+                        let name = call
+                            .as_ref()
+                            .map(|call| call.name.clone())
                             .unwrap_or_else(|| result.call_id.clone());
+                        let supplied = call.and_then(|call| call.supplied_id);
                         let key = if result.is_error { "error" } else { "output" };
                         let text = if result.content.is_empty() {
                             NO_OUTPUT
                         } else {
                             &result.content
                         };
-                        json!({ "functionResponse": { "name": name, "response": { key: text } } })
+                        let mut response = json!({ "name": name, "response": { key: text } });
+                        if let Some(id) = supplied {
+                            response["id"] = json!(id);
+                        }
+                        json!({ "functionResponse": response })
                     })
                     .collect();
                 contents.push(json!({ "role": "user", "parts": parts }));
@@ -100,14 +105,19 @@ fn contents(history: &[Message]) -> Vec<Value> {
     contents
 }
 
-fn called(turn: &Value) -> Vec<(String, String)> {
-    function_calls(turn)
-        .into_iter()
-        .map(|(id, name, _)| (id, name))
-        .collect()
+#[derive(Clone)]
+struct FunctionCall {
+    id: String,
+    supplied_id: Option<String>,
+    name: String,
+    args: Value,
 }
 
-fn function_calls(turn: &Value) -> Vec<(String, String, Value)> {
+fn called(turn: &Value) -> Vec<FunctionCall> {
+    function_calls(turn)
+}
+
+fn function_calls(turn: &Value) -> Vec<FunctionCall> {
     let Some(parts) = turn["parts"].as_array() else {
         return Vec::new();
     };
@@ -117,17 +127,18 @@ fn function_calls(turn: &Value) -> Vec<(String, String, Value)> {
         .enumerate()
         .map(|(index, part)| {
             let call = &part["functionCall"];
-            let id = call["id"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| index.to_string());
-            let name = call["name"].as_str().unwrap_or_default().to_owned();
+            let supplied_id = call["id"].as_str().map(str::to_owned);
             let args = if call["args"].is_object() {
                 call["args"].clone()
             } else {
                 json!({})
             };
-            (id, name, args)
+            FunctionCall {
+                id: supplied_id.clone().unwrap_or_else(|| index.to_string()),
+                supplied_id,
+                name: call["name"].as_str().unwrap_or_default().to_owned(),
+                args,
+            }
         })
         .collect()
 }
@@ -161,7 +172,11 @@ pub(super) fn reply(response: &Value) -> Result<Reply, AiError> {
         .collect();
     let tool_calls: Vec<ToolCall> = function_calls(content)
         .into_iter()
-        .map(|(id, name, input)| ToolCall { id, name, input })
+        .map(|call| ToolCall {
+            id: call.id,
+            name: call.name,
+            input: call.args,
+        })
         .collect();
     let turn = json!({ "role": "model", "parts": parts });
     let stop = stop(

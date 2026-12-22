@@ -611,3 +611,78 @@ async fn a_base_url_with_a_path_prefix_keeps_the_prefix() {
 
     assert_eq!(reply.stop, StopReason::ToolUse);
 }
+
+#[tokio::test]
+async fn a_function_call_id_from_the_api_is_echoed_in_the_function_response() {
+    let server = MockServer::start().await;
+    serve(
+        &server,
+        200,
+        candidate(
+            json!([{ "functionCall": { "id": "call-9", "name": "read_file", "args": {} } }]),
+            "STOP",
+        ),
+    )
+    .await;
+    let provider = provider(&server);
+    let first = provider.reply(&key(), &prompt(), &history()).await.unwrap();
+    assert_eq!(first.tool_calls[0].id, "call-9");
+    let mut history = history();
+    history.push(Message::Assistant(first.turn));
+    history.push(Message::ToolResults(vec![ToolResult {
+        call_id: "call-9".to_owned(),
+        content: "code".to_owned(),
+        is_error: false,
+    }]));
+
+    provider.reply(&key(), &prompt(), &history).await.unwrap();
+
+    let sent = bodies(&server).await;
+    assert_eq!(
+        sent[1]["contents"][2]["parts"][0]["functionResponse"],
+        json!({ "id": "call-9", "name": "read_file", "response": { "output": "code" } })
+    );
+}
+
+#[tokio::test]
+async fn a_transport_failure_on_the_final_call_is_a_network_error_with_the_first_calls_usage() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let body = answer("done").to_string();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 65536];
+        let mut received = Vec::new();
+        loop {
+            let read = stream.read(&mut buffer).unwrap();
+            received.extend_from_slice(&buffer[..read]);
+            if read == 0
+                || received.windows(4).any(|w| w == b"\r\n\r\n") && received.ends_with(b"}")
+            {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let provider = GeminiProvider::with_base_url(&format!("http://{address}"))
+        .unwrap()
+        .with_backoff(Duration::from_millis(1));
+
+    let failure = provider
+        .reply(&key(), &prompt(), &history())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(failure.error, AiError::Network(_)),
+        "{:?}",
+        failure.error
+    );
+    assert_eq!(failure.usage.input_tokens, 10);
+    assert_eq!(failure.usage.output_tokens, 2);
+}
