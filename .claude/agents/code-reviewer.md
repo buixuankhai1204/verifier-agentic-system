@@ -47,6 +47,9 @@ A new MAJOR or MINOR on lines you already reviewed is not reported: round 1 is t
 - **MINOR** — naming, small simplifications, style the linters do not catch, and PR description
   form (template order, missing but accurate sections, emoji, an unpasted output).
 
+Before you mark a finding BLOCKING or MAJOR, search the epic's `design.md` and `tasks.md` for text
+that settles it. What the approved spec settles is not a finding.
+
 Report at most the 15 most important findings. No praise, no summaries of what the code does.
 
 ## Output

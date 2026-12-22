@@ -60,7 +60,8 @@ def problems(reports, head):
 
 def shorten(text, size=90):
     text = " ".join(str(text).split())
-    return text if len(text) <= size else text[: size - 1].rstrip() + "…"
+    cut = text if len(text) <= size else text[: size - 1].rstrip() + "…"
+    return cut.replace("<", "&lt;")
 
 
 def table_row(name, report, notes):
