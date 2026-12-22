@@ -20,12 +20,13 @@ use crate::platform::port::code_host::{ChangedFile, CodeHost, RepoName};
 use crate::platform::port::code_reader::{CodeReader, CommitId, RemoteRepository};
 use crate::platform::port::lesson_store::LessonStore;
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
+use crate::platform::port::step_log::StepLog;
 use crate::platform::port::store::{Store, StoreError, Transactor};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, RunReport};
 use crate::usecase::backoff::{Retryable, with_backoff};
 use crate::usecase::gather_context::{ContextRequest, GatherContext, ReviewContext};
 use crate::usecase::review_passes::{
-    PassOutcome, PassRequest, Remark, ReviewPassError, ReviewPasses,
+    PassOutcome, PassRequest, Remark, ReviewPassError, ReviewPasses, StepRecorder,
 };
 
 const MAX_TURNS: u32 = 30;
@@ -116,6 +117,7 @@ pub struct RunReview {
     pub host: Arc<dyn CodeHost>,
     pub reader: Arc<dyn CodeReader>,
     pub providers: Arc<dyn AiProviders>,
+    pub steps: Arc<dyn StepLog>,
 }
 
 impl RunReview {
@@ -160,6 +162,7 @@ impl RunReview {
             .await?
             .ok_or(RunReviewError::UnknownRepository)?;
         let settings = self.store.settings(&mut *tx).await?;
+        self.steps.delete_steps(&mut *tx, review_id).await?;
         tx.commit().await?;
         Ok(Job {
             review,
@@ -286,7 +289,12 @@ impl RunReview {
         let passes = ReviewPasses::new(
             AgentLoop::new(self.providers.for_kind(job.settings.provider), MAX_TURNS),
             Arc::clone(&self.reader),
-        );
+        )
+        .recording(StepRecorder {
+            review_id: job.review.state().id,
+            transactor: Arc::clone(&self.transactor),
+            log: Arc::clone(&self.steps),
+        });
         let outcome = passes
             .run(ai_key, &request, budget, report)
             .await
@@ -510,6 +518,7 @@ mod tests {
     use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
+    use crate::domain::review_step::{NewStep, StepInsert};
     use crate::platform::port::ai_provider::{
         AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure,
         StopReason, ToolCall,
@@ -522,6 +531,7 @@ mod tests {
     };
     use crate::platform::port::lesson_store::MockLessonStore;
     use crate::platform::port::secret_store::{MockSecretStore, SecretError};
+    use crate::platform::port::step_log::MockStepLog;
     use crate::platform::port::store::{MockStore, Transaction, Tx};
     use crate::usecase::backoff::{CALL_TRIES, FIRST_BACKOFF, LONGEST_BACKOFF};
     use crate::usecase::prompts::review as prompts;
@@ -824,6 +834,8 @@ mod tests {
         served: Vec<ProviderKind>,
         requested: Vec<ProviderKind>,
         key_reads: Vec<SecretKind>,
+        cleared: Vec<Uuid>,
+        recorded: Vec<NewStep>,
     }
 
     impl Ran {
@@ -1070,7 +1082,24 @@ mod tests {
         let systems = Arc::new(Mutex::new(Vec::new()));
         let served = Arc::new(Mutex::new(Vec::new()));
         let requested = Arc::new(Mutex::new(Vec::new()));
+        let cleared = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mut steps = MockStepLog::new();
+        let cleared_log = Arc::clone(&cleared);
+        steps.expect_delete_steps().returning(move |_, review| {
+            cleared_log.lock().unwrap().push(review);
+            Ok(())
+        });
+        let recorded_log = Arc::clone(&recorded);
+        steps.expect_insert_step().returning(move |_, step| {
+            let mut kept = recorded_log.lock().unwrap();
+            kept.push(step.clone());
+            Ok(StepInsert::Stored {
+                position: kept.len() as u32,
+            })
+        });
         let use_case = RunReview {
+            steps: Arc::new(steps),
             transactor: Arc::new(open.clone()),
             store: Arc::new(store),
             lessons: Arc::new(lessons),
@@ -1103,6 +1132,8 @@ mod tests {
             served: served.lock().unwrap().clone(),
             requested: requested.lock().unwrap().clone(),
             key_reads: key_reads.lock().unwrap().clone(),
+            cleared: cleared.lock().unwrap().clone(),
+            recorded: recorded.lock().unwrap().clone(),
         }
     }
 
@@ -1362,6 +1393,31 @@ mod tests {
         assert!(state.reason.as_deref().unwrap().contains("no route"));
         assert!(state.usage.output_tokens > 0);
         assert!(ran.findings.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_deletes_the_steps_of_earlier_attempts_and_records_the_tool_call_it_makes() {
+        let ran = run(World {
+            model: Model::Reads,
+            ..World::default()
+        })
+        .await;
+
+        let id = ran.review().state().id;
+        assert_eq!(ran.cleared, [id]);
+        assert_eq!(ran.recorded.len(), 1);
+        assert_eq!(ran.recorded[0].review_id, id);
+        assert_eq!(ran.recorded[0].tool, "read_file");
+        assert_eq!(ran.recorded[0].target, LOST_PATH);
+        assert_eq!(ran.recorded[0].outcome, "error");
+    }
+
+    #[tokio::test]
+    async fn a_run_without_tool_calls_still_clears_old_steps_and_records_none() {
+        let ran = run(World::default()).await;
+
+        assert_eq!(ran.cleared, [ran.review().state().id]);
+        assert!(ran.recorded.is_empty());
     }
 
     #[test]

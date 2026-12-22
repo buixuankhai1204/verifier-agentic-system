@@ -73,3 +73,18 @@ export async function allFindings(reviewId: string) {
     }
   }
 }
+
+export interface ReviewStep {
+  id: string;
+  position: number;
+  tool: string;
+  target: string;
+  outcome: string;
+}
+
+export interface StepPage extends Page<ReviewStep> {
+  truncated: boolean;
+}
+
+export const listReviewSteps = (reviewId: string, page: number) =>
+  invoke<StepPage>('list_review_steps', { reviewId, page });
