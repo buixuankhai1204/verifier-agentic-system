@@ -168,7 +168,7 @@ git worktree add --detach .claude/worktrees/review-<id>-T<k> origin/task/<id>/T<
 ```
 
 Start these in parallel. Each prompt gives: the review worktree's absolute path, the base
-`origin/epic/<id>`, the PR number, the task id, the requirement and diagram-step numbers it cites, and `Report file: <scratch>/reports/<pr>/<agent>.json`.
+`origin/epic/<id>`, the PR number, the task id, the requirement and diagram-step numbers it cites, and `Report file: <scratch>/reports/<pr>/<agent>.json`, plain JSON without a markdown fence. A reviewer without a write tool returns its JSON in the reply: save it to the file yourself.
 
 - `verifier` (scope: task) — always
 - `code-reviewer` — always. From round 2 give it `Previous head: <sha>` and its last report's path

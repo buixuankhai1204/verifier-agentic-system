@@ -1,0 +1,9 @@
+{
+  "tasks": 8,
+  "total": 40.5,
+  "per_task": 5.06,
+  "orchestrator_share": 56,
+  "orchestrator_read_k": 268,
+  "implementer_turns": 38,
+  "review_rounds": 2.5
+}

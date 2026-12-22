@@ -42,9 +42,10 @@ A new MAJOR or MINOR on lines you already reviewed is not reported: round 1 is t
 
 - **BLOCKING** — wrong behaviour, a broken contract or requirement, a security hole, a broken
   CLAUDE.md rule the repo enforces, data loss or a wedged consumer.
-- **MAJOR** — a likely bug, a Done-when criterion without evidence, a misleading PR description,
-  scope creep that should be its own task.
-- **MINOR** — naming, small simplifications, style the linters do not catch.
+- **MAJOR** — a likely bug, a Done-when criterion without evidence, a PR description claim the
+  diff makes untrue, scope creep that should be its own task.
+- **MINOR** — naming, small simplifications, style the linters do not catch, and PR description
+  form (template order, missing but accurate sections, emoji, an unpasted output).
 
 Report at most the 15 most important findings. No praise, no summaries of what the code does.
 
@@ -72,6 +73,6 @@ account of what you checked, no praise.
 
 ## Report file
 
-When your prompt gives `Report file: <path>`, write your final `json` block there (create the
+When your prompt gives `Report file: <path>`, write your final `json` block there as plain JSON without the markdown fence (create the
 folder) and make your whole reply one line: `<your agent name>: <verdict>, <n> open blocking or
 major finding(s), <path>`. The orchestrator reads the file; do not repeat the report in the reply.
