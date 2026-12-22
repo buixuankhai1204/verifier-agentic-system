@@ -1,4 +1,4 @@
-import type { Finding, ListedReview } from './api';
+import type { Finding, ListedReview, ReviewStep } from './api';
 
 export const review = (changed: Partial<ListedReview> = {}): ListedReview => ({
   id: 'r1',
@@ -35,4 +35,19 @@ export const page = <T>(items: T[], total = items.length) => ({
   total,
   page: 1,
   perPage: 20,
+});
+
+export const step = (changed: Partial<ReviewStep> = {}): ReviewStep => ({
+  id: 's1',
+  position: 1,
+  tool: 'read_file',
+  target: 'src/first-step.rs',
+  outcome: 'ok',
+  ...changed,
+});
+
+export const stepPage = (items: ReviewStep[], total = items.length, truncated = false, at = 1) => ({
+  ...page(items, total),
+  page: at,
+  truncated,
 });

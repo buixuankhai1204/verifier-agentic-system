@@ -366,6 +366,17 @@ test.each(['posting', 'posted', 'stale'] as const)(
     await screen.findByText('The session is never expired.');
 
     const card = screen.getByRole('article');
-    expect(within(card).getAllByRole('button')).toEqual([button('Hide details')]);
+    expect(
+      within(card)
+        .getAllByRole('button')
+        .map((one) => one.textContent),
+    ).toEqual([
+      'Hide details',
+      'All (1)',
+      'Blocker (1)',
+      'Should fix (0)',
+      'Nit (0)',
+      'Question (0)',
+    ]);
   },
 );
