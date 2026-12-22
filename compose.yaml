@@ -10,6 +10,9 @@ services:
       CARGO_TARGET_DIR: /cache/target
       CARGO_HOME: /cache/cargo
       CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     volumes:
       - .:/work
       - rust-cache:/cache
@@ -33,7 +36,7 @@ services:
     volumes:
       - .:/work
       - ui-node-modules:/work/ui/node_modules
-      - ${E2E_EVIDENCE_HOST_DIR:-./ui/test-results/evidence}:/evidence
+      - ${E2E_EVIDENCE_HOST_DIR:-./evidence}:/evidence
     command:
       - sh
       - -ec
