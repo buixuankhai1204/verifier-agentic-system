@@ -93,7 +93,7 @@ Copy `${CLAUDE_SKILL_DIR}/templates/tasks.md`. Sizing rules:
  . A job is shown by the screen that reads its effect.
 - `Tier` follows from the task and picks the implementer's model (`/epic-run` §3), so size honestly.
 - `Environment` is `none`: this repository has no services to start.
-- Reviewers per task: `migration-reviewer` for a migration; `security-reviewer` for auth, user
+- Reviewers per task: `security-reviewer` for auth, user
   input, raw SQL, file paths or model output; `concurrency-reviewer` for read-then-write on shared
   state (queued reviews, posting).
   A web-only or test-only task gets none of these unless its diff handles tokens, renders
