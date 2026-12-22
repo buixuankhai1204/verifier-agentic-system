@@ -13,9 +13,10 @@ use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
-    DrainQueue, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
+    DrainQueue, PreparedScan, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
 };
 use pr_reviewer_core::usecase::schedule::{ScanLoop, Schedule};
+use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -158,6 +159,43 @@ pub async fn review_now(flows: State<'_, ScanFlows>, review_id: Uuid) -> Reply<R
     let review = flows.review_now.run(review_id).await.map_err(reason)?;
     flows.queued.notify_one();
     Ok(review.into())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStartedResponse {
+    started: bool,
+}
+
+impl From<&PreparedScan> for ScanStartedResponse {
+    fn from(_: &PreparedScan) -> Self {
+        Self { started: true }
+    }
+}
+
+#[tauri::command]
+pub async fn scan_now<R: Runtime>(
+    app: AppHandle<R>,
+    flows: State<'_, ScanFlows>,
+    repository_id: Option<Uuid>,
+) -> Reply<ScanStartedResponse> {
+    let prepared = flows
+        .scan_loop
+        .scan
+        .prepare(repository_id, Utc::now())
+        .await
+        .map_err(reason)?;
+    let response = ScanStartedResponse::from(&prepared);
+    tauri::async_runtime::spawn(async move {
+        let flows = app.state::<ScanFlows>();
+        flows
+            .scan_loop
+            .scan
+            .run_prepared(prepared, Utc::now())
+            .await;
+        flows.queued.notify_one();
+    });
+    Ok(response)
 }
 
 #[tauri::command]
