@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use chrono::Utc;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::keychain::Keychain;
@@ -9,12 +10,22 @@ use pr_reviewer_core::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, Verdict,
 };
 use pr_reviewer_core::domain::provider::ProviderKind;
-use pr_reviewer_core::domain::repository::Repository;
-use pr_reviewer_core::domain::review::{Coverage, DraftContent, NewReview, Review, TokenUsage};
+use pr_reviewer_core::domain::repository::{Repository, Settings};
+use pr_reviewer_core::domain::review::{
+    Coverage, DraftContent, NewReview, Review, ReviewStatus, TokenUsage,
+};
 use pr_reviewer_core::domain::review_step::NewStep;
+use pr_reviewer_core::platform::port::ai_provider::{
+    AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
+};
+use pr_reviewer_core::platform::port::ai_providers::AiProviders;
+use pr_reviewer_core::platform::port::code_reader::{
+    CodeReader, CodeReaderError, CommitId, FileContent, Listing, RemoteRepository, SearchResults,
+};
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
+use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_lib::{ReviewFlows, handler};
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -37,6 +48,7 @@ struct Shell {
     line: Uuid,
     rejected: Uuid,
     store: Arc<SqliteStore>,
+    secrets: Arc<Keychain>,
     _data: TempDir,
 }
 
@@ -49,6 +61,19 @@ impl Shell {
         github: &MockServer,
         route: Option<(Complexity, &str)>,
         retries: u32,
+    ) -> Self {
+        Self::build(github, route, retries, true).await
+    }
+
+    async fn with_running_review(github: &MockServer) -> Self {
+        Self::build(github, None, 0, false).await
+    }
+
+    async fn build(
+        github: &MockServer,
+        route: Option<(Complexity, &str)>,
+        retries: u32,
+        finished: bool,
     ) -> Self {
         let data = TempDir::new().unwrap();
         let store = Arc::new(
@@ -110,17 +135,19 @@ impl Shell {
                 .unwrap();
             review.start().unwrap();
         }
-        review
-            .complete(DraftContent {
-                summary: String::new(),
-                coverage: Coverage {
-                    files_read: vec!["src/a.rs".to_owned()],
-                    ..Coverage::default()
-                },
-                usage: TokenUsage::default(),
-                served_models: Vec::new(),
-            })
-            .unwrap();
+        if finished {
+            review
+                .complete(DraftContent {
+                    summary: String::new(),
+                    coverage: Coverage {
+                        files_read: vec!["src/a.rs".to_owned()],
+                        ..Coverage::default()
+                    },
+                    usage: TokenUsage::default(),
+                    served_models: Vec::new(),
+                })
+                .unwrap();
+        }
         let mut tx = store.begin().await.unwrap();
         store
             .insert_repository(&mut *tx, &repository)
@@ -137,7 +164,7 @@ impl Shell {
             .unwrap();
         app.manage(ReviewFlows::new(
             Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
-            secrets,
+            secrets.clone(),
             store.clone(),
             store.clone(),
             store.clone(),
@@ -151,6 +178,7 @@ impl Shell {
             line: findings[0].id,
             rejected: findings[1].id,
             store,
+            secrets,
             _data: data,
         }
     }
@@ -370,17 +398,11 @@ async fn the_review_list_carries_the_level_and_model_a_review_ran_on() {
             Some((Complexity::Low, "small-model")),
             1,
         ),
-        (
-            "blank model fallback",
-            Some((Complexity::High, "claude-sonnet-5-5")),
-            0,
-        ),
     ];
     let expected = [
         (json!("high"), json!("big-model")),
         (json!(null), json!(null)),
         (json!("low"), json!("small-model")),
-        (json!("high"), json!("claude-sonnet-5-5")),
     ];
     for ((name, route, retries), (complexity, model)) in cases.into_iter().zip(expected) {
         let shell = Shell::with_routed_draft(&github, route, retries).await;
@@ -399,5 +421,176 @@ async fn the_review_list_carries_the_level_and_model_a_review_ran_on() {
             );
             std::fs::write(format!("{directory}/list_reviews ok {name}.txt"), line).unwrap();
         }
+    }
+}
+
+struct Reader;
+
+#[async_trait]
+impl CodeReader for Reader {
+    async fn fetch(
+        &self,
+        _repository: &RemoteRepository,
+        _commits: &[CommitId],
+        _token: &SecretString,
+    ) -> Result<(), CodeReaderError> {
+        Ok(())
+    }
+
+    async fn read_file(
+        &self,
+        _repository: &RemoteRepository,
+        _commit: &CommitId,
+        _path: &str,
+        _first_line: usize,
+    ) -> Result<FileContent, CodeReaderError> {
+        Ok(FileContent {
+            text: String::new(),
+            note: None,
+        })
+    }
+
+    async fn search(
+        &self,
+        _repository: &RemoteRepository,
+        _commit: &CommitId,
+        _text: &str,
+    ) -> Result<SearchResults, CodeReaderError> {
+        Ok(SearchResults {
+            matches: Vec::new(),
+            note: None,
+        })
+    }
+
+    async fn list(
+        &self,
+        _repository: &RemoteRepository,
+        _commit: &CommitId,
+        _directory: &str,
+    ) -> Result<Listing, CodeReaderError> {
+        Ok(Listing {
+            entries: Vec::new(),
+            note: None,
+        })
+    }
+}
+
+struct Recording {
+    models: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl AiProvider for Recording {
+    async fn check_key(&self, _key: &SecretString) -> Result<KeyCheck, AiError> {
+        Ok(KeyCheck::Accepted)
+    }
+
+    async fn reply(
+        &self,
+        _key: &SecretString,
+        prompt: &Prompt,
+        _history: &[Message],
+    ) -> Result<Reply, ReplyFailure> {
+        self.models.lock().unwrap().push(prompt.model.clone());
+        Ok(Reply {
+            turn: AssistantTurn(Value::Null),
+            text: r#"{"candidates":[],"verdicts":[],"comments":[],"lessons":[]}"#.to_owned(),
+            tool_calls: Vec::new(),
+            stop: StopReason::EndTurn,
+            usage: Default::default(),
+            model: "model-served".to_owned(),
+            fell_back: false,
+        })
+    }
+}
+
+struct Providers {
+    models: Arc<Mutex<Vec<String>>>,
+}
+
+impl AiProviders for Providers {
+    fn for_kind(&self, _kind: ProviderKind) -> Arc<dyn AiProvider> {
+        Arc::new(Recording {
+            models: Arc::clone(&self.models),
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blank_model_for_the_level_runs_and_lists_the_standard_model() {
+    let github = github().await;
+    let files: Vec<Value> = (0..30)
+        .map(|n| {
+            json!({
+                "filename": format!("src/f{n}.rs"), "status": "modified",
+                "patch": "@@ -1 +1 @@\n-old\n+new",
+            })
+        })
+        .collect();
+    for (route, body) in [
+        ("/repos/acme/web/pulls/7/files", json!(files)),
+        ("/repos/acme/web/pulls/7/comments", json!([])),
+        ("/repos/acme/web/issues/7/comments", json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&github)
+            .await;
+    }
+    let shell = Shell::with_running_review(&github).await;
+    shell
+        .secrets
+        .save(
+            SecretKind::AiKey(ProviderKind::Anthropic),
+            &SecretString::from(["ai", "value", "under", "test"].join("-")),
+        )
+        .await
+        .unwrap();
+    let mut settings = Settings::new("standard-model", 1_000_000, 20).unwrap();
+    settings.smart_routing = true;
+    settings.model_low = "small-model".to_owned();
+    let mut tx = shell.store.begin().await.unwrap();
+    shell
+        .store
+        .save_settings(&mut *tx, &settings)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let models = Arc::new(Mutex::new(Vec::new()));
+    let run = RunReview {
+        transactor: shell.store.clone(),
+        store: shell.store.clone(),
+        lessons: shell.store.clone(),
+        secrets: shell.secrets.clone(),
+        host: Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
+        reader: Arc::new(Reader),
+        providers: Arc::new(Providers {
+            models: Arc::clone(&models),
+        }),
+        steps: shell.store.clone(),
+    };
+
+    let review = run.run(shell.review).await.unwrap();
+    let arguments = json!({"page": 1, "perPage": 5});
+    let reviews = shell.call("list_reviews", arguments.clone()).unwrap();
+
+    assert_eq!(review.state().status, ReviewStatus::Draft);
+    let asked = models.lock().unwrap().clone();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|model| model == "standard-model"));
+    let item = &reviews["items"][0];
+    assert_eq!(item["complexity"], json!("high"));
+    assert_eq!(item["routedModel"], json!("standard-model"));
+    if let Ok(directory) = std::env::var("E2E_EVIDENCE_DIR") {
+        let line = format!(
+            "list_reviews {arguments} => Ok(status={}, complexity={}, routedModel={})",
+            item["status"], item["complexity"], item["routedModel"]
+        );
+        std::fs::write(
+            format!("{directory}/list_reviews ok blank model fallback.txt"),
+            line,
+        )
+        .unwrap();
     }
 }

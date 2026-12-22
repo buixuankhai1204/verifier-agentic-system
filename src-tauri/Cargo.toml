@@ -29,6 +29,7 @@ tauri-build.workspace = true
 [dev-dependencies]
 pr-reviewer-core = { path = "../core", features = ["test-util"] }
 anthropic = { workspace = true, features = ["test-util"] }
+async-trait.workspace = true
 keyring-core.workspace = true
 tauri = { workspace = true, features = ["test"] }
 tempfile.workspace = true

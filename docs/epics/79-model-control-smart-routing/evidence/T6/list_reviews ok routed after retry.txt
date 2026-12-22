@@ -1,0 +1,1 @@
+list_reviews {"page":1,"perPage":5} => Ok(status="draft", complexity="low", routedModel="small-model")
