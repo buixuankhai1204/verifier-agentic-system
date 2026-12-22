@@ -10,9 +10,14 @@ Measures whether a change to the prompts or the lessons finds more and invents l
 | `recorded/<name>.json` | the latest real result of a case, written by `run` |
 | `recorded/sample/` | hand-written results that prove the scorer. No model produced them |
 
-Eight cases each plant one edge-case bug across the five review lenses. Two of them are clean.
-In `discount-none`, `renamed-event` and `status-without-label` the bug shows only in a file the
-change leaves alone. `status-without-label` is a missing change.
+Eleven cases each plant one edge-case bug across the five review lenses, and three more are
+clean. In `discount-none`, `renamed-event`, `status-without-label` and the three flow cases below
+the bug shows in a file the change leaves alone. `status-without-label` and `sms-without-sender`
+are missing changes.
+
+In `prices-in-cents`, `sms-without-sender` and `job-retry-double-credit` the bug passes through
+four or more files. Each names its `cause`, `fix` and `flow`. `clean-gift-note` is a clean change
+across four files.
 
 ## Score recorded results
 

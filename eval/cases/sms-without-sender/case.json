@@ -1,0 +1,85 @@
+{
+  "title": "Let customers choose text messages",
+  "description": "Text message is now a choice for notifications, sent to the phone number on the account.",
+  "lens": "compatibility and contracts",
+  "unchanged_only": true,
+  "missing_change": true,
+  "planted": [
+    {
+      "path": "api/preferences.py",
+      "lines": [
+        3,
+        3
+      ]
+    },
+    {
+      "path": "accounts/preferences.py",
+      "lines": [
+        8,
+        9
+      ]
+    },
+    {
+      "path": "jobs/reminders.py",
+      "lines": [
+        7,
+        7
+      ]
+    },
+    {
+      "path": "notify/dispatch.py",
+      "lines": [
+        3,
+        10
+      ]
+    }
+  ],
+  "cause": [
+    {
+      "path": "api/preferences.py",
+      "lines": [
+        3,
+        3
+      ]
+    }
+  ],
+  "fix": [
+    {
+      "path": "notify/dispatch.py",
+      "lines": [
+        3,
+        6
+      ]
+    }
+  ],
+  "flow": [
+    {
+      "path": "api/preferences.py",
+      "lines": [
+        3,
+        3
+      ]
+    },
+    {
+      "path": "accounts/preferences.py",
+      "lines": [
+        8,
+        9
+      ]
+    },
+    {
+      "path": "jobs/reminders.py",
+      "lines": [
+        7,
+        7
+      ]
+    },
+    {
+      "path": "notify/dispatch.py",
+      "lines": [
+        3,
+        10
+      ]
+    }
+  ]
+}

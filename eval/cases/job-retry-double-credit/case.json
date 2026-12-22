@@ -1,0 +1,98 @@
+{
+  "title": "Try a background job again when the connection drops",
+  "description": "The mail server drops connections now and then, so a job is now tried up to three times.",
+  "lens": "failure, retry and idempotency",
+  "unchanged_only": true,
+  "planted": [
+    {
+      "path": "jobs/settings.py",
+      "lines": [
+        1,
+        1
+      ]
+    },
+    {
+      "path": "jobs/worker.py",
+      "lines": [
+        5,
+        10
+      ]
+    },
+    {
+      "path": "jobs/refunds.py",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "path": "billing/ledger.py",
+      "lines": [
+        5,
+        6
+      ]
+    }
+  ],
+  "cause": [
+    {
+      "path": "jobs/settings.py",
+      "lines": [
+        1,
+        1
+      ]
+    }
+  ],
+  "fix": [
+    {
+      "path": "jobs/refunds.py",
+      "lines": [
+        2,
+        2
+      ]
+    },
+    {
+      "path": "billing/ledger.py",
+      "lines": [
+        5,
+        6
+      ]
+    }
+  ],
+  "flow": [
+    {
+      "path": "jobs/settings.py",
+      "lines": [
+        1,
+        1
+      ]
+    },
+    {
+      "path": "jobs/worker.py",
+      "lines": [
+        5,
+        10
+      ]
+    },
+    {
+      "path": "jobs/refunds.py",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "path": "billing/ledger.py",
+      "lines": [
+        5,
+        6
+      ]
+    },
+    {
+      "path": "mail/notices.py",
+      "lines": [
+        5,
+        6
+      ]
+    }
+  ]
+}

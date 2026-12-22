@@ -435,7 +435,9 @@ fn overlay(from: &Path, to: &Path) -> Result<(), String> {
         if path.is_dir() {
             overlay(&path, &target)?;
         } else {
-            fs::copy(&path, &target).map_err(|error| failure(&path, error))?;
+            fs::read(&path)
+                .and_then(|bytes| fs::write(&target, bytes))
+                .map_err(|error| failure(&path, error))?;
         }
     }
     Ok(())
@@ -718,14 +720,14 @@ mod tests {
     }
 
     #[test]
-    fn eight_cases_plant_a_bug_across_every_lens_and_two_are_clean() {
+    fn eleven_cases_plant_a_bug_across_every_lens_and_three_are_clean() {
         let cases = cases();
         let planted: Vec<&Case> = cases
             .iter()
             .filter(|case| !case.manifest.planted.is_empty())
             .collect();
 
-        assert_eq!((planted.len(), cases.len() - planted.len()), (8, 2));
+        assert_eq!((planted.len(), cases.len() - planted.len()), (11, 3));
         let lenses: BTreeSet<&str> = planted
             .iter()
             .filter_map(|case| case.manifest.lens.as_deref())
@@ -785,6 +787,65 @@ mod tests {
     }
 
     #[test]
+    fn three_bugs_and_a_clean_change_cross_four_or_more_files() {
+        let cases = cases();
+        let flows: Vec<&Case> = cases
+            .iter()
+            .filter(|case| {
+                let files: BTreeSet<&str> = case
+                    .manifest
+                    .flow
+                    .iter()
+                    .map(|place| place.path.as_str())
+                    .collect();
+                !case.manifest.planted.is_empty() && files.len() >= 4
+            })
+            .collect();
+
+        assert!(flows.len() >= 3);
+        assert!(flows.iter().any(|case| case.manifest.missing_change));
+        for case in flows {
+            let expected = case.expected();
+            let changed = fixture(case).unwrap().files;
+            assert!(!expected.cause.is_empty(), "{}", case.name);
+            assert!(!expected.fix.is_empty(), "{}", case.name);
+            for cause in &expected.cause {
+                assert!(
+                    changed.iter().any(|file| file.path == cause.path),
+                    "{}",
+                    case.name
+                );
+                assert!(expected.planted.contains(cause), "{}", case.name);
+            }
+        }
+        assert!(cases.iter().any(|case| {
+            case.manifest.planted.is_empty() && fixture(case).unwrap().files.len() >= 4
+        }));
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_size_and_time_of_a_file_is_still_committed() {
+        let temp = TempDir::new().unwrap();
+        let [base, head, source] = ["base", "head", "source"].map(|name| temp.path().join(name));
+        let written = std::time::SystemTime::UNIX_EPOCH;
+        for (tree, text) in [(&base, "a = 1\n"), (&head, "a = 3\n")] {
+            fs::create_dir_all(tree).unwrap();
+            fs::write(tree.join("a.py"), text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(tree.join("a.py"))
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+        }
+        fs::create_dir_all(&source).unwrap();
+        git(&source, &["init", "--quiet"]).unwrap();
+        commit(&source, &base).unwrap();
+
+        commit(&source, &head).unwrap();
+    }
+
+    #[test]
     fn the_sample_results_score_to_known_numbers() {
         let cases = cases();
         let results = load_results(&eval_directory().join("recorded/sample"), &cases).unwrap();
@@ -801,7 +862,7 @@ mod tests {
             "  case: compatibility and contracts, shows in an unchanged file",
             "  case: no planted bug",
             "seat-double-booking: not recorded",
-            "total: scored 3 of 10 cases, found 1 of 2 planted bugs, on the cause 1 of 1, names the fix 1 of 1, missed 1, false alarms 1, tokens 3550",
+            "total: scored 3 of 14 cases, found 1 of 2 planted bugs, on the cause 1 of 1, names the fix 1 of 1, missed 1, false alarms 1, tokens 3550",
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }

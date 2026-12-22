@@ -1,0 +1,84 @@
+{
+  "title": "Keep prices in whole cents",
+  "description": "Fractional prices caused rounding differences, so the catalogue now holds whole cents.",
+  "lens": "compatibility and contracts",
+  "unchanged_only": true,
+  "planted": [
+    {
+      "path": "catalog/prices.py",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "path": "cart/basket.py",
+      "lines": [
+        5,
+        5
+      ]
+    },
+    {
+      "path": "checkout/order.py",
+      "lines": [
+        5,
+        6
+      ]
+    },
+    {
+      "path": "payments/charge.py",
+      "lines": [
+        6,
+        7
+      ]
+    }
+  ],
+  "cause": [
+    {
+      "path": "catalog/prices.py",
+      "lines": [
+        2,
+        3
+      ]
+    }
+  ],
+  "fix": [
+    {
+      "path": "payments/charge.py",
+      "lines": [
+        6,
+        6
+      ]
+    }
+  ],
+  "flow": [
+    {
+      "path": "catalog/prices.py",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "path": "cart/basket.py",
+      "lines": [
+        5,
+        5
+      ]
+    },
+    {
+      "path": "checkout/order.py",
+      "lines": [
+        5,
+        6
+      ]
+    },
+    {
+      "path": "payments/charge.py",
+      "lines": [
+        6,
+        7
+      ]
+    }
+  ]
+}
