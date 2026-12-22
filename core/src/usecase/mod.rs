@@ -9,4 +9,5 @@ pub mod review_passes;
 pub mod reviews;
 pub mod run_review;
 pub mod scan;
+pub mod schedule;
 pub mod settings;

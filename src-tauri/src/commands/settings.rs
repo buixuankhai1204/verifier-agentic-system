@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
 use pr_reviewer_core::domain::provider::ProviderKind;
-use pr_reviewer_core::domain::repository::InvalidInput;
+use pr_reviewer_core::domain::repository::{InvalidInput, ScanPreferences};
 use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
@@ -14,6 +14,7 @@ use pr_reviewer_core::usecase::settings::{
 use secrecy::SecretString;
 use serde::Deserialize;
 use tauri::State;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::response::{
@@ -30,6 +31,7 @@ pub struct SettingsFlows {
     list_repositories: ListRepositories,
     add_repository: AddRepository,
     update_repository: UpdateRepository,
+    wake: Arc<Notify>,
 }
 
 impl SettingsFlows {
@@ -39,6 +41,7 @@ impl SettingsFlows {
         secrets: Arc<dyn SecretStore>,
         transactor: Arc<dyn Transactor>,
         store: Arc<dyn Store>,
+        wake: Arc<Notify>,
     ) -> Self {
         Self {
             save_token: SaveToken {
@@ -70,6 +73,7 @@ impl SettingsFlows {
                 store: store.clone(),
             },
             update_repository: UpdateRepository { transactor, store },
+            wake,
         }
     }
 }
@@ -142,19 +146,33 @@ pub async fn preferences(flows: State<'_, SettingsFlows>) -> Reply<PreferencesRe
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn save_preferences(
     flows: State<'_, SettingsFlows>,
     provider: Option<String>,
     model: String,
     token_budget: u64,
     daily_review_limit: u32,
+    scan_interval_minutes: Option<u32>,
+    auto_scan: Option<bool>,
+    smart_routing: Option<bool>,
+    model_low: Option<String>,
+    model_high: Option<String>,
 ) -> Reply<PreferencesResponse> {
     let provider = provider_of(provider)?;
+    let scan = ScanPreferences {
+        scan_interval_minutes,
+        auto_scan,
+        smart_routing,
+        model_low,
+        model_high,
+    };
     let settings = flows
         .save_preferences
-        .run(provider, &model, token_budget, daily_review_limit)
+        .run(provider, &model, token_budget, daily_review_limit, scan)
         .await
         .map_err(reason)?;
+    flows.wake.notify_one();
     Ok(settings.into())
 }
 

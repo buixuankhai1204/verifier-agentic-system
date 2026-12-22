@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text, close_fence};
 use crate::domain::budget::{TokenBudget, Usage};
+use crate::domain::complexity::{Complexity, FileChange};
 use crate::domain::finding::{Finding, Placement, Verdict};
 use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
@@ -237,6 +238,8 @@ impl RunReview {
             )));
         }
 
+        let model = self.choose_and_store_model(job, &files).await?;
+
         let discussion = inline
             .into_iter()
             .map(|comment| Remark {
@@ -276,7 +279,7 @@ impl RunReview {
             .map_err(|error| Failure::Transient(error.to_string()))?;
 
         let request = PassRequest {
-            model: job.settings.model.clone(),
+            model,
             repository,
             head,
             title: pull.title,
@@ -305,6 +308,58 @@ impl RunReview {
             context: request.context,
             outcome,
             lessons_left_out: lessons.left_out,
+        })
+    }
+
+    async fn choose_and_store_model(
+        &self,
+        job: &Job,
+        files: &[ChangedFile],
+    ) -> Result<String, Failure> {
+        let settings = &job.settings;
+        if !settings.smart_routing {
+            return Ok(settings.model.clone());
+        }
+        if let Some((_, model)) = job.review.route_for(settings.provider) {
+            return Ok(model.to_owned());
+        }
+        let id = job.review.state().id;
+        let changes: Vec<FileChange<'_>> = files
+            .iter()
+            .map(|file| FileChange {
+                path: &file.path,
+                patch: file.patch.as_deref(),
+            })
+            .collect();
+        let complexity = Complexity::rate(&changes);
+        let model = settings.model_for(complexity).to_owned();
+        let provider = settings.provider;
+        let routed = model.clone();
+        self.change_review(id, move |review| review.route(complexity, routed, provider))
+            .await?;
+        Ok(model)
+    }
+
+    async fn change_review(
+        &self,
+        review_id: Uuid,
+        change: impl FnOnce(&mut Review) -> Result<(), IllegalTransition>,
+    ) -> Result<(), Failure> {
+        let stored = async {
+            let mut tx = self.transactor.begin().await?;
+            let mut review = self
+                .store
+                .review(&mut *tx, review_id)
+                .await?
+                .ok_or(RunReviewError::UnknownReview)?;
+            change(&mut review)?;
+            self.store.update_review(&mut *tx, &review).await?;
+            tx.commit().await?;
+            Ok::<(), RunReviewError>(())
+        };
+        stored.await.map_err(|error| match error {
+            RunReviewError::Store(error) => Failure::Transient(error.to_string()),
+            other => Failure::Permanent(other.to_string()),
         })
     }
 
@@ -507,13 +562,14 @@ pub fn summary_of(findings: &[Finding]) -> String {
 mod tests {
     use std::any::Any;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use async_trait::async_trait;
     use chrono::Utc;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::domain::complexity::Complexity;
     use crate::domain::finding::Severity;
     use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
@@ -638,6 +694,7 @@ mod tests {
         open: Open,
         model: Model,
         asked: Arc<Mutex<Vec<String>>>,
+        models: Arc<Mutex<Vec<String>>>,
         systems: Arc<Mutex<Vec<String>>>,
     }
 
@@ -704,6 +761,7 @@ mod tests {
             };
             self.asked.lock().unwrap().push(asked.clone());
             self.systems.lock().unwrap().push(prompt.system.clone());
+            self.models.lock().unwrap().push(prompt.model.clone());
             let mut text = if asked.starts_with(prompts::DISPROVE) {
                 verdicts()
             } else if asked.starts_with(prompts::WRITE) {
@@ -754,6 +812,7 @@ mod tests {
         open: Open,
         model: Model,
         asked: Arc<Mutex<Vec<String>>>,
+        models: Arc<Mutex<Vec<String>>>,
         systems: Arc<Mutex<Vec<String>>>,
         served: Arc<Mutex<Vec<ProviderKind>>>,
         requested: Arc<Mutex<Vec<ProviderKind>>>,
@@ -768,6 +827,7 @@ mod tests {
                 open: self.open.clone(),
                 model: self.model,
                 asked: Arc::clone(&self.asked),
+                models: Arc::clone(&self.models),
                 systems: Arc::clone(&self.systems),
             })
         }
@@ -799,6 +859,12 @@ mod tests {
         fetch_fault: Fault<CodeReaderError>,
         lessons: Vec<(LessonStatus, String)>,
         lessons_unreadable: bool,
+        smart_routing: bool,
+        model_low: &'static str,
+        model_high: &'static str,
+        files: Option<Vec<ChangedFile>>,
+        stored_route: Option<(Complexity, &'static str, ProviderKind)>,
+        route_store_fails: bool,
     }
 
     impl Default for World {
@@ -819,6 +885,12 @@ mod tests {
                 fetch_fault: None,
                 lessons: Vec::new(),
                 lessons_unreadable: false,
+                smart_routing: false,
+                model_low: "",
+                model_high: "",
+                files: None,
+                stored_route: None,
+                route_store_fails: false,
             }
         }
     }
@@ -830,6 +902,7 @@ mod tests {
         host_calls: usize,
         fetches: usize,
         asked: Vec<String>,
+        models: Vec<String>,
         systems: Vec<String>,
         served: Vec<ProviderKind>,
         requested: Vec<ProviderKind>,
@@ -841,7 +914,7 @@ mod tests {
     impl Ran {
         fn review(&self) -> &Review {
             let review = self.result.as_ref().expect("the run records an outcome");
-            assert_eq!(self.saved, std::slice::from_ref(review));
+            assert_eq!(self.saved.last(), Some(review));
             review
         }
     }
@@ -869,6 +942,11 @@ mod tests {
         }
         if world.status == ReviewStatus::Running {
             review.start().unwrap();
+        }
+        if let Some((complexity, model, provider)) = world.stored_route {
+            review
+                .route(complexity, model.to_owned(), provider)
+                .unwrap();
         }
         review
     }
@@ -901,13 +979,16 @@ mod tests {
     fn host(world: &World, open: &Open, calls: &Arc<AtomicUsize>) -> MockCodeHost {
         let mut host = MockCodeHost::new();
         let (during, counted, planned) = (open.clone(), Arc::clone(calls), world.host_fault);
+        let files = world.files.clone().unwrap_or_else(|| {
+            vec![
+                changed("src/a.rs", Some("@@ -1 +1 @@\n-old\n+new")),
+                changed("logo.png", None),
+            ]
+        });
         host.expect_changed_files().returning(move |_, _, _| {
             during.none();
             fault(&counted, planned)?;
-            Ok(vec![
-                changed("src/a.rs", Some("@@ -1 +1 @@\n-old\n+new")),
-                changed("logo.png", None),
-            ])
+            Ok(files.clone())
         });
         let during = open.clone();
         host.expect_review_comments().returning(move |_, _, _| {
@@ -996,12 +1077,14 @@ mod tests {
         let review = running(&world, repository.id);
         let id = review.state().id;
         let saved = Arc::new(Mutex::new(Vec::new()));
+        let current = Arc::new(Mutex::new(review.clone()));
         let findings = Arc::new(Mutex::new(Vec::new()));
         let mut store = MockStore::new();
         let reads = AtomicUsize::new(0);
         let changes_meanwhile = world.changes_meanwhile;
+        let latest = Arc::clone(&current);
         store.expect_review().returning(move |_, _| {
-            let mut found = review.clone();
+            let mut found = latest.lock().unwrap().clone();
             if reads.fetch_add(1, Ordering::SeqCst) > 0 && changes_meanwhile {
                 found.requeue_after_restart().unwrap();
             }
@@ -1011,6 +1094,8 @@ mod tests {
             .expect_repository()
             .returning(move |_, _| Ok(Some(repository.clone())));
         let budget = world.budget;
+        let (smart_routing, model_low, model_high) =
+            (world.smart_routing, world.model_low, world.model_high);
         let (first, afterwards) = (world.provider, world.provider_afterwards);
         let settings_reads = AtomicUsize::new(0);
         store.expect_settings().returning(move |_| {
@@ -1020,11 +1105,21 @@ mod tests {
                 model: "model-asked".to_owned(),
                 token_budget: budget,
                 daily_review_limit: 20,
+                smart_routing,
+                model_low: model_low.to_owned(),
+                model_high: model_high.to_owned(),
+                ..Settings::default()
             })
         });
         let kept = Arc::clone(&saved);
+        let latest = Arc::clone(&current);
+        let route_store_fails = AtomicBool::new(world.route_store_fails);
         store.expect_update_review().returning(move |_, review| {
+            if route_store_fails.swap(false, Ordering::SeqCst) {
+                return Err(StoreError::Failed("disk".to_owned()));
+            }
             kept.lock().unwrap().push(review.clone());
+            *latest.lock().unwrap() = review.clone();
             Ok(())
         });
         let kept = Arc::clone(&findings);
@@ -1049,6 +1144,7 @@ mod tests {
         let host_calls = Arc::new(AtomicUsize::new(0));
         let fetches = Arc::new(AtomicUsize::new(0));
         let asked = Arc::new(Mutex::new(Vec::new()));
+        let models = Arc::new(Mutex::new(Vec::new()));
         let mut lessons = MockLessonStore::new();
         let known = world.lessons.clone();
         let during = open.clone();
@@ -1114,6 +1210,7 @@ mod tests {
                 open: open.clone(),
                 model: world.model,
                 asked: Arc::clone(&asked),
+                models: Arc::clone(&models),
                 systems: Arc::clone(&systems),
                 served: Arc::clone(&served),
                 requested: Arc::clone(&requested),
@@ -1128,6 +1225,7 @@ mod tests {
             host_calls: host_calls.load(Ordering::SeqCst),
             fetches: fetches.load(Ordering::SeqCst),
             asked: asked.lock().unwrap().clone(),
+            models: models.lock().unwrap().clone(),
             systems: systems.lock().unwrap().clone(),
             served: served.lock().unwrap().clone(),
             requested: requested.lock().unwrap().clone(),
@@ -1626,5 +1724,174 @@ mod tests {
         let reason = ran.review().state().reason.clone().unwrap();
         assert!(!reason.contains(AI_KEY), "{reason}");
         assert!(reason.contains("Google Gemini"), "{reason}");
+    }
+
+    fn routing(files: Vec<ChangedFile>) -> World {
+        World {
+            smart_routing: true,
+            model_low: "model-small",
+            model_high: "model-big",
+            files: Some(files),
+            ..World::default()
+        }
+    }
+
+    fn small_change() -> Vec<ChangedFile> {
+        vec![changed("src/a.rs", Some("@@ -1 +1 @@\n-old\n+new"))]
+    }
+
+    fn middling_change() -> Vec<ChangedFile> {
+        (0..8)
+            .map(|n| changed(&format!("src/f{n}.rs"), Some("@@ -1 +1 @@\n-old\n+new")))
+            .collect()
+    }
+
+    fn big_change() -> Vec<ChangedFile> {
+        (0..30)
+            .map(|n| changed(&format!("src/f{n}.rs"), Some("@@ -1 +1 @@\n-old\n+new")))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn with_routing_on_the_model_of_the_rated_level_reviews_the_pull_request() {
+        for (files, level, model) in [
+            (small_change(), Complexity::Low, "model-small"),
+            (middling_change(), Complexity::Medium, "model-asked"),
+            (big_change(), Complexity::High, "model-big"),
+        ] {
+            let ran = run(routing(files)).await;
+
+            let state = ran.review().state();
+            assert_eq!(state.status, ReviewStatus::Draft);
+            assert_eq!(state.complexity, Some(level));
+            assert_eq!(state.routed_model.as_deref(), Some(model));
+            assert_eq!(state.routed_provider, Some(ProviderKind::Anthropic));
+            assert!(!ran.models.is_empty());
+            assert!(ran.models.iter().all(|asked| asked == model), "{level:?}");
+            assert_eq!(ran.saved.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn with_routing_off_the_standard_model_reviews_and_no_level_is_stored() {
+        let ran = run(World {
+            smart_routing: false,
+            model_high: "model-big",
+            files: Some(big_change()),
+            ..World::default()
+        })
+        .await;
+
+        let state = ran.review().state();
+        assert_eq!(state.complexity, None);
+        assert_eq!(state.routed_model, None);
+        assert_eq!(state.routed_provider, None);
+        assert!(ran.models.iter().all(|asked| asked == "model-asked"));
+        assert_eq!(ran.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_blank_model_for_the_level_falls_back_to_the_standard_model() {
+        let ran = run(World {
+            model_high: "",
+            ..routing(big_change())
+        })
+        .await;
+
+        let state = ran.review().state();
+        assert_eq!(state.complexity, Some(Complexity::High));
+        assert_eq!(state.routed_model.as_deref(), Some("model-asked"));
+        assert!(!ran.models.is_empty());
+        assert!(ran.models.iter().all(|asked| asked == "model-asked"));
+    }
+
+    #[tokio::test]
+    async fn the_level_model_and_provider_are_stored_in_one_transaction_before_any_provider_call() {
+        let ran = run(routing(big_change())).await;
+
+        let routed = &ran.saved[0].state();
+        assert_eq!(routed.status, ReviewStatus::Running);
+        assert_eq!(routed.complexity, Some(Complexity::High));
+        assert_eq!(routed.routed_model.as_deref(), Some("model-big"));
+        assert_eq!(routed.routed_provider, Some(ProviderKind::Anthropic));
+        assert_eq!(ran.saved[0].state().usage, TokenUsage::default());
+    }
+
+    #[tokio::test]
+    async fn a_retry_reuses_the_stored_level_and_model_although_the_files_now_rate_differently() {
+        let ran = run(World {
+            stored_route: Some((Complexity::Low, "model-small", ProviderKind::Anthropic)),
+            earlier_attempts: 1,
+            ..routing(big_change())
+        })
+        .await;
+
+        let state = ran.review().state();
+        assert_eq!(state.status, ReviewStatus::Draft);
+        assert_eq!(state.complexity, Some(Complexity::Low));
+        assert!(!ran.models.is_empty());
+        assert!(ran.models.iter().all(|asked| asked == "model-small"));
+        assert_eq!(ran.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn after_a_provider_change_the_review_is_rated_again_with_the_new_providers_models() {
+        let ran = run(World {
+            provider: ProviderKind::Gemini,
+            stored_route: Some((Complexity::Low, "model-small", ProviderKind::Anthropic)),
+            ..routing(big_change())
+        })
+        .await;
+
+        let state = ran.review().state();
+        assert_eq!(state.complexity, Some(Complexity::High));
+        assert_eq!(state.routed_provider, Some(ProviderKind::Gemini));
+        assert!(!ran.models.is_empty());
+        assert!(ran.models.iter().all(|asked| asked == "model-big"));
+    }
+
+    #[tokio::test]
+    async fn with_routing_off_a_stored_route_of_the_same_provider_is_not_used() {
+        let ran = run(World {
+            smart_routing: false,
+            stored_route: Some((Complexity::Low, "model-small", ProviderKind::Anthropic)),
+            ..World::default()
+        })
+        .await;
+
+        assert!(!ran.models.is_empty());
+        assert!(ran.models.iter().all(|asked| asked == "model-asked"));
+        assert_eq!(ran.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_store_of_the_level_queues_the_review_again_before_any_provider_call() {
+        let ran = run(World {
+            route_store_fails: true,
+            ..routing(big_change())
+        })
+        .await;
+
+        let state = ran.review().state();
+        assert_eq!(state.status, ReviewStatus::Queued);
+        assert_eq!(state.attempts, 1);
+        assert!(state.reason.as_deref().unwrap().contains("disk"));
+        assert_eq!(state.complexity, None);
+        assert!(ran.models.is_empty() && ran.asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_files_only_decide_the_model_and_never_change_what_the_model_is_told() {
+        let routed = run(routing(big_change())).await;
+        let standard = run(World {
+            files: Some(big_change()),
+            ..World::default()
+        })
+        .await;
+
+        assert!(!routed.asked.is_empty());
+        assert_eq!(routed.asked, standard.asked);
+        assert_eq!(routed.systems, standard.systems);
+        assert_ne!(routed.models, standard.models);
     }
 }

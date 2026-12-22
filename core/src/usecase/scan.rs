@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use secrecy::{ExposeSecret, SecretString};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
@@ -23,6 +24,7 @@ const INTERRUPTED_POST: &str = "the app closed while the review was being posted
 #[derive(Default)]
 struct Progress {
     scanning: bool,
+    last_started_at: Option<DateTime<Utc>>,
     last_finished_at: Option<DateTime<Utc>>,
     errors: HashMap<Uuid, String>,
 }
@@ -35,6 +37,21 @@ impl ScanState {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn last_started_at(&self) -> Option<DateTime<Utc>> {
+        self.progress().last_started_at
+    }
+
+    pub fn claim(self: &Arc<Self>) -> Option<ScanClaim> {
+        let mut progress = self.progress();
+        if progress.scanning {
+            return None;
+        }
+        progress.scanning = true;
+        Some(ScanClaim {
+            state: self.clone(),
+        })
+    }
+
     fn record(&self, repository_id: Uuid, error: Option<String>) {
         let mut progress = self.progress();
         match error {
@@ -44,6 +61,48 @@ impl ScanState {
     }
 }
 
+pub struct ScanClaim {
+    state: Arc<ScanState>,
+}
+
+impl Drop for ScanClaim {
+    fn drop(&mut self) {
+        self.state.progress().scanning = false;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScanError {
+    #[error("a scan is already running")]
+    AlreadyScanning,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScanNowError {
+    #[error("a scan is already running")]
+    AlreadyScanning,
+    #[error("the repository is not watched")]
+    UnknownRepository,
+    #[error("every repository has reached its daily review limit")]
+    DailyLimitReached,
+    #[error("the GitHub token could not be read: {0}")]
+    Token(String),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+struct Target {
+    repository: Repository,
+    may_queue: bool,
+}
+
+pub struct PreparedScan {
+    claim: ScanClaim,
+    targets: Vec<Target>,
+}
+
 pub struct Scan {
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
@@ -51,21 +110,106 @@ pub struct Scan {
     pub host: Arc<dyn CodeHost>,
     pub learn: Learn,
     pub state: Arc<ScanState>,
+    pub wake: Arc<Notify>,
 }
 
 impl Scan {
-    pub async fn run(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
-        self.state.progress().scanning = true;
-        let scanned = self.every_repository(now).await;
-        let mut progress = self.state.progress();
-        progress.scanning = false;
-        progress.last_finished_at = Some(now);
-        scanned
+    pub async fn run(&self, now: DateTime<Utc>) -> Result<(), ScanError> {
+        let claim = self.state.claim().ok_or(ScanError::AlreadyScanning)?;
+        let repositories = self.repositories().await;
+        if let Ok(repositories) = &repositories {
+            let targets = repositories
+                .iter()
+                .cloned()
+                .map(|repository| Target {
+                    repository,
+                    may_queue: true,
+                })
+                .collect();
+            self.every_repository(targets, now).await;
+        }
+        {
+            let mut progress = self.state.progress();
+            progress.last_started_at = Some(now);
+            progress.last_finished_at = Some(now);
+        }
+        drop(claim);
+        self.wake.notify_one();
+        repositories?;
+        Ok(())
     }
 
-    async fn every_repository(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
-        for repository in self.repositories().await? {
-            let queued = self.queue(&repository, now).await.err();
+    pub async fn prepare(
+        &self,
+        target: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<PreparedScan, ScanNowError> {
+        let claim = self.state.claim().ok_or(ScanNowError::AlreadyScanning)?;
+        let targets = self.targets(target, now).await?;
+        match self.secrets.read(SecretKind::GithubToken).await {
+            Ok(Some(_)) => Ok(PreparedScan { claim, targets }),
+            Ok(None) => Err(ScanNowError::Token("no GitHub token is saved".to_owned())),
+            Err(error) => Err(ScanNowError::Token(error.to_string())),
+        }
+    }
+
+    pub async fn run_prepared(&self, prepared: PreparedScan, now: DateTime<Utc>) {
+        let PreparedScan { claim, targets } = prepared;
+        self.every_repository(targets, now).await;
+        {
+            let mut progress = self.state.progress();
+            progress.last_started_at = Some(now);
+            progress.last_finished_at = Some(now);
+        }
+        drop(claim);
+        self.wake.notify_one();
+    }
+
+    async fn targets(
+        &self,
+        target: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Target>, ScanNowError> {
+        let mut tx = self.transactor.begin().await?;
+        let limit = u64::from(self.store.settings(&mut *tx).await?.daily_review_limit);
+        let targets = match target {
+            Some(id) => vec![
+                self.store
+                    .repository(&mut *tx, id)
+                    .await?
+                    .ok_or(ScanNowError::UnknownRepository)?,
+            ],
+            None => self.all_repositories(&mut tx).await?,
+        };
+        let mut found = Vec::new();
+        for repository in targets {
+            let queued = self
+                .store
+                .reviews_created_since(&mut *tx, repository.id, now - DAILY_WINDOW)
+                .await?;
+            found.push(Target {
+                repository,
+                may_queue: queued < limit,
+            });
+        }
+        tx.commit().await?;
+        if found.iter().all(|target| !target.may_queue) {
+            return Err(ScanNowError::DailyLimitReached);
+        }
+        Ok(found)
+    }
+
+    async fn every_repository(&self, targets: Vec<Target>, now: DateTime<Utc>) {
+        for Target {
+            repository,
+            may_queue,
+        } in targets
+        {
+            let queued = if may_queue {
+                self.queue(&repository, now).await.err()
+            } else {
+                None
+            };
             let learned = match self.learn.run(repository.id, now).await {
                 Ok(_) => None,
                 Err(error) => Some(error.to_string()),
@@ -80,16 +224,21 @@ impl Scan {
             }
             self.state.record(repository.id, error);
         }
-        Ok(())
     }
 
     async fn repositories(&self) -> Result<Vec<Repository>, StoreError> {
         let mut tx = self.transactor.begin().await?;
+        let repositories = self.all_repositories(&mut tx).await?;
+        tx.commit().await?;
+        Ok(repositories)
+    }
+
+    async fn all_repositories(&self, tx: &mut Box<Tx>) -> Result<Vec<Repository>, StoreError> {
         let mut repositories = Vec::new();
         for page in 1.. {
             let found = self
                 .store
-                .repositories(&mut *tx, PageRequest::new(page, MAX_PER_PAGE))
+                .repositories(&mut **tx, PageRequest::new(page, MAX_PER_PAGE))
                 .await?;
             let last = found.items.len() < MAX_PER_PAGE as usize;
             repositories.extend(found.items);
@@ -97,7 +246,6 @@ impl Scan {
                 break;
             }
         }
-        tx.commit().await?;
         Ok(repositories)
     }
 

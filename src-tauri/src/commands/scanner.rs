@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
@@ -14,15 +13,15 @@ use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
-    DrainQueue, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
+    DrainQueue, PreparedScan, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
 };
+use pr_reviewer_core::usecase::schedule::{ScanLoop, Schedule};
+use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::response::{ReviewResponse, ScanStatusResponse};
-
-const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub struct ScanPorts {
     pub providers: Arc<dyn AiProviders>,
@@ -33,15 +32,16 @@ pub struct ScanPorts {
     pub store: Arc<dyn Store>,
     pub lessons: Arc<dyn LessonStore>,
     pub steps: Arc<dyn StepLog>,
+    pub wake: Arc<Notify>,
 }
 
 pub struct ScanFlows {
     recover: Recover,
-    scan: Scan,
+    scan_loop: ScanLoop,
     drain_queue: DrainQueue,
     review_now: ReviewNow,
     read_status: ReadScanStatus,
-    queued: Notify,
+    queued: Arc<Notify>,
 }
 
 impl ScanFlows {
@@ -55,28 +55,40 @@ impl ScanFlows {
             store,
             lessons,
             steps,
+            wake,
         } = ports;
         let state = Arc::new(ScanState::default());
+        let queued = Arc::new(Notify::new());
         Self {
             recover: Recover {
                 transactor: transactor.clone(),
                 store: store.clone(),
             },
-            scan: Scan {
-                transactor: transactor.clone(),
-                store: store.clone(),
-                secrets: secrets.clone(),
-                host: host.clone(),
-                learn: Learn {
+            scan_loop: ScanLoop {
+                schedule: Schedule {
                     transactor: transactor.clone(),
                     store: store.clone(),
-                    lessons: lessons.clone(),
-                    secrets: secrets.clone(),
-                    host: host.clone(),
-                    reader: reader.clone(),
-                    providers: providers.clone(),
                 },
                 state: state.clone(),
+                wake: wake.clone(),
+                queued: queued.clone(),
+                scan: Scan {
+                    transactor: transactor.clone(),
+                    store: store.clone(),
+                    secrets: secrets.clone(),
+                    host: host.clone(),
+                    learn: Learn {
+                        transactor: transactor.clone(),
+                        store: store.clone(),
+                        lessons: lessons.clone(),
+                        secrets: secrets.clone(),
+                        host: host.clone(),
+                        reader: reader.clone(),
+                        providers: providers.clone(),
+                    },
+                    state: state.clone(),
+                    wake,
+                },
             },
             drain_queue: DrainQueue {
                 transactor: transactor.clone(),
@@ -107,7 +119,7 @@ impl ScanFlows {
                 store,
                 state,
             },
-            queued: Notify::new(),
+            queued,
         }
     }
 
@@ -121,11 +133,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let flows = scanning.state::<ScanFlows>();
         loop {
-            if let Err(error) = flows.scan.run(Utc::now()).await {
-                tracing::error!(%error, "the scan could not run");
-            }
-            flows.queued.notify_one();
-            tokio::time::sleep(SCAN_INTERVAL).await;
+            flows.scan_loop.step(Utc::now()).await;
         }
     });
     let working = app.clone();
@@ -151,6 +159,43 @@ pub async fn review_now(flows: State<'_, ScanFlows>, review_id: Uuid) -> Reply<R
     let review = flows.review_now.run(review_id).await.map_err(reason)?;
     flows.queued.notify_one();
     Ok(review.into())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStartedResponse {
+    started: bool,
+}
+
+impl From<&PreparedScan> for ScanStartedResponse {
+    fn from(_: &PreparedScan) -> Self {
+        Self { started: true }
+    }
+}
+
+#[tauri::command]
+pub async fn scan_now<R: Runtime>(
+    app: AppHandle<R>,
+    flows: State<'_, ScanFlows>,
+    repository_id: Option<Uuid>,
+) -> Reply<ScanStartedResponse> {
+    let prepared = flows
+        .scan_loop
+        .scan
+        .prepare(repository_id, Utc::now())
+        .await
+        .map_err(reason)?;
+    let response = ScanStartedResponse::from(&prepared);
+    tauri::async_runtime::spawn(async move {
+        let flows = app.state::<ScanFlows>();
+        flows
+            .scan_loop
+            .scan
+            .run_prepared(prepared, Utc::now())
+            .await;
+        flows.queued.notify_one();
+    });
+    Ok(response)
 }
 
 #[tauri::command]

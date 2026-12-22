@@ -1,3 +1,4 @@
+use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
 use pr_reviewer_core::domain::pagination::Page;
@@ -41,6 +42,11 @@ pub struct PreferencesResponse {
     model: String,
     token_budget: u64,
     daily_review_limit: u32,
+    scan_interval_minutes: u32,
+    auto_scan: bool,
+    smart_routing: bool,
+    model_low: String,
+    model_high: String,
 }
 
 impl From<Settings> for PreferencesResponse {
@@ -50,6 +56,11 @@ impl From<Settings> for PreferencesResponse {
             model: settings.model,
             token_budget: settings.token_budget,
             daily_review_limit: settings.daily_review_limit,
+            scan_interval_minutes: settings.scan_interval_minutes,
+            auto_scan: settings.auto_scan,
+            smart_routing: settings.smart_routing,
+            model_low: settings.model_low,
+            model_high: settings.model_high,
         }
     }
 }
@@ -175,6 +186,8 @@ pub struct ReviewResponse {
     input_tokens: u64,
     output_tokens: u64,
     served_models: Vec<String>,
+    complexity: Option<&'static str>,
+    routed_model: Option<String>,
 }
 
 impl From<Review> for ReviewResponse {
@@ -198,6 +211,8 @@ impl From<Review> for ReviewResponse {
             input_tokens: state.usage.input_tokens,
             output_tokens: state.usage.output_tokens,
             served_models: state.served_models,
+            complexity: state.complexity.map(Complexity::id),
+            routed_model: state.routed_model,
         }
     }
 }

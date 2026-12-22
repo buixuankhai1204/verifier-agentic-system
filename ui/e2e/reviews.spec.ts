@@ -128,6 +128,25 @@ test('a slow list shows a skeleton', async ({ page: browser }) => {
   await capture(browser, 'reviews-loading');
 });
 
+test('a routed review shows its level and model', async ({ page: browser }) => {
+  await open(browser, {
+    list_reviews: page([{ ...review, complexity: 'high', routedModel: 'claude-opus-5' }]),
+  });
+
+  const routing = browser.getByLabel('Routing');
+  await expect(routing).toContainText('Large pull request');
+  await expect(routing).toContainText('Routed to claude-opus-5');
+  await capture(browser, 'review-routed');
+});
+
+test('a review made before routing shows no badges', async ({ page: browser }) => {
+  await open(browser, { list_reviews: page([review]) });
+
+  await expect(browser.getByRole('article')).toBeVisible();
+  await expect(browser.getByLabel('Routing')).toHaveCount(0);
+  await capture(browser, 'review-unrouted');
+});
+
 test('a refused list shows the reason and Try again', async ({ page: browser }) => {
   await open(browser, {
     list_reviews: inTurn(rejects('the database is locked'), page([review])),

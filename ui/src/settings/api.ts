@@ -23,6 +23,11 @@ export interface Preferences {
   model: string;
   tokenBudget: number;
   dailyReviewLimit: number;
+  scanIntervalMinutes?: number;
+  autoScan?: boolean;
+  smartRouting?: boolean;
+  modelLow?: string;
+  modelHigh?: string;
 }
 
 export interface Repository {
@@ -63,3 +68,6 @@ export const addRepository = (owner: string, name: string) =>
 
 export const updateRepository = ({ id, branchPattern, autoPost }: Repository) =>
   invoke<Repository>('update_repository', { id, branchPattern, autoPost });
+
+export const scanNow = (repositoryId?: string) =>
+  invoke<{ started: boolean }>('scan_now', { repositoryId });

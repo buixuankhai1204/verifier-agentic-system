@@ -61,7 +61,17 @@ test('the key is checked and stored for the chosen provider before the preferenc
   });
   expect(calls).toContainEqual({
     command: 'save_preferences',
-    args: { provider: 'openai', model: 'gpt-5', tokenBudget: 1500000, dailyReviewLimit: 20 },
+    args: {
+      provider: 'openai',
+      model: 'gpt-5',
+      tokenBudget: 1500000,
+      dailyReviewLimit: 20,
+      scanIntervalMinutes: 5,
+      autoScan: true,
+      smartRouting: false,
+      modelLow: '',
+      modelHigh: '',
+    },
   });
   expect(screen.getByLabelText('OpenAI key')).toHaveValue('');
   expect(screen.getByRole('radio', { name: /OpenAI.*Key saved/ })).toBeInTheDocument();

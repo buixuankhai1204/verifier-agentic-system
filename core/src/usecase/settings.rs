@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::provider::ProviderKind;
-use crate::domain::repository::{InvalidInput, Repository, Settings};
+use crate::domain::repository::{InvalidInput, Repository, ScanPreferences, Settings};
 use crate::platform::port::ai_provider::KeyCheck;
 use crate::platform::port::ai_providers::AiProviders;
 use crate::platform::port::code_host::{CodeHost, TokenCheck};
@@ -145,10 +145,20 @@ impl SavePreferences {
         model: &str,
         token_budget: u64,
         daily_review_limit: u32,
+        scan: ScanPreferences,
     ) -> Result<Settings, SettingsError> {
-        let settings =
-            Settings::new(model, token_budget, daily_review_limit)?.with_provider(provider);
+        let checked = Settings::new(model, token_budget, daily_review_limit)?;
         let mut tx = self.transactor.begin().await?;
+        let saved = self.store.settings(&mut *tx).await?;
+        let settings = Settings {
+            scan_interval_minutes: saved.scan_interval_minutes,
+            auto_scan: saved.auto_scan,
+            smart_routing: saved.smart_routing,
+            model_low: saved.model_low,
+            model_high: saved.model_high,
+            ..checked.with_provider(provider)
+        }
+        .with_scan(scan)?;
         self.store.save_settings(&mut *tx, &settings).await?;
         tx.commit().await?;
         Ok(settings)
@@ -581,6 +591,9 @@ mod tests {
         let (transactor, committed) = transactor();
         let mut store = MockStore::new();
         store
+            .expect_settings()
+            .returning(|_| Ok(Settings::default()));
+        store
             .expect_save_settings()
             .withf(|_, settings| settings.provider == ProviderKind::OpenAi)
             .once()
@@ -591,13 +604,78 @@ mod tests {
         };
 
         let saved = flow
-            .run(ProviderKind::OpenAi, "gpt-5", 10, 2)
+            .run(
+                ProviderKind::OpenAi,
+                "gpt-5",
+                10,
+                2,
+                ScanPreferences::default(),
+            )
             .await
             .unwrap();
-        let refused = flow.run(ProviderKind::Gemini, "bad model", 10, 2).await;
+        let refused = flow
+            .run(
+                ProviderKind::Gemini,
+                "bad model",
+                10,
+                2,
+                ScanPreferences::default(),
+            )
+            .await;
 
         assert_eq!(saved.provider, ProviderKind::OpenAi);
         assert_eq!(refused, Err(SettingsError::Invalid(InvalidInput::Model)));
         assert!(committed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn omitted_scan_preferences_keep_the_saved_ones_and_bad_ones_save_nothing() {
+        let (transactor, _) = transactor();
+        let mut store = MockStore::new();
+        store.expect_settings().returning(|_| {
+            Ok(Settings {
+                scan_interval_minutes: 30,
+                auto_scan: false,
+                ..Settings::default()
+            })
+        });
+        store
+            .expect_save_settings()
+            .withf(|_, s| s.scan_interval_minutes == 30 && !s.auto_scan)
+            .once()
+            .returning(|_, _| Ok(()));
+        let flow = SavePreferences {
+            transactor,
+            store: Arc::new(store),
+        };
+
+        let kept = flow
+            .run(
+                ProviderKind::Anthropic,
+                "m",
+                10,
+                2,
+                ScanPreferences::default(),
+            )
+            .await
+            .unwrap();
+        let refused = flow
+            .run(
+                ProviderKind::Anthropic,
+                "m",
+                10,
+                2,
+                ScanPreferences {
+                    scan_interval_minutes: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        assert_eq!((kept.scan_interval_minutes, kept.auto_scan), (30, false));
+        assert_eq!(
+            refused,
+            Err(SettingsError::Invalid(InvalidInput::ScanInterval))
+        );
     }
 }

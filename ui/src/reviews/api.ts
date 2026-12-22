@@ -6,6 +6,8 @@ export type ReviewStatus =
 
 export type Severity = 'blocker' | 'shouldFix' | 'nit' | 'question';
 
+export type Complexity = 'low' | 'medium' | 'high';
+
 export interface Review {
   id: string;
   number: number;
@@ -20,6 +22,8 @@ export interface Review {
   relatedSkipped: string[];
   checksApplied: string[];
   notes: string[];
+  complexity?: Complexity | null;
+  routedModel?: string | null;
 }
 
 export interface ListedReview extends Review {
