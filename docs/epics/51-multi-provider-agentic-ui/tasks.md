@@ -6,18 +6,18 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
-| T1 | Add provider kinds, per-provider keys and the settings column | pr-reviewer | migration | — | 1 | M | migration-reviewer, security-reviewer | |
-| T2 | Add the OpenAI adapter | pr-reviewer | adapter | — | 1 | M | security-reviewer | |
-| T3 | Add the Gemini adapter | pr-reviewer | adapter | T2 | 2 | M | security-reviewer | |
-| T4 | Build the design system and app shell | pr-reviewer | ui | — | 1 | M | — | |
-| T5 | Choose and save providers, keys and preferences | pr-reviewer | feature | T1, T2, T3, T7 | 3 | L | security-reviewer | |
-| T6 | Run reviews, lessons and scans on the pinned provider | pr-reviewer | job | T5 | 4 | M | security-reviewer, concurrency-reviewer | |
-| T7 | Store review steps | pr-reviewer | migration | T1 | 2 | S | migration-reviewer | |
-| T8 | Record the agent's steps and list them | pr-reviewer | job | T6, T7 | 5 | M | security-reviewer, concurrency-reviewer | |
-| T9 | Set up providers and onboard in the window | pr-reviewer | ui | T4, T5 | 4 | M | security-reviewer | |
-| T10 | Rebuild the reviews list with status filter | pr-reviewer | ui | T8, T9 | 6 | M | — | |
-| T11 | Show a review with findings, filter and timeline | pr-reviewer | ui | T6, T8, T10 | 7 | M | security-reviewer | |
-| T12 | Bring lessons and settings into the shell | pr-reviewer | ui | T9, T11 | 8 | S | — | |
+| T1 | Add provider kinds, per-provider keys and the settings column | pr-reviewer | migration | — | 1 | M | migration-reviewer, security-reviewer | #54 |
+| T2 | Add the OpenAI adapter | pr-reviewer | adapter | — | 1 | M | security-reviewer | #55 |
+| T3 | Add the Gemini adapter | pr-reviewer | adapter | T2 | 2 | M | security-reviewer | #56 |
+| T4 | Build the design system and app shell | pr-reviewer | ui | — | 1 | M | — | #57 |
+| T5 | Choose and save providers, keys and preferences | pr-reviewer | feature | T1, T2, T3, T7 | 3 | L | security-reviewer | #58 |
+| T6 | Run reviews, lessons and scans on the pinned provider | pr-reviewer | job | T5 | 4 | M | security-reviewer, concurrency-reviewer | #59 |
+| T7 | Store review steps | pr-reviewer | migration | T1 | 2 | S | migration-reviewer | #60 |
+| T8 | Record the agent's steps and list them | pr-reviewer | job | T6, T7 | 5 | M | security-reviewer, concurrency-reviewer | #61 |
+| T9 | Set up providers and onboard in the window | pr-reviewer | ui | T4, T5 | 4 | M | security-reviewer | #62 |
+| T10 | Rebuild the reviews list with status filter | pr-reviewer | ui | T8, T9 | 6 | M | — | #63 |
+| T11 | Show a review with findings, filter and timeline | pr-reviewer | ui | T6, T8, T10 | 7 | M | security-reviewer | #64 |
+| T12 | Bring lessons and settings into the shell | pr-reviewer | ui | T9, T11 | 8 | S | — | #65 |
 
 Every task also gets the `verifier` and `code-reviewer`. Tasks citing diagram steps also get the `diagram-conformance-reviewer`. Environment is none everywhere because no service is involved: screenshots come from Playwright on the browser-rendered UI with Tauri IPC mocked. The core package is `pr-reviewer-core`. Tasks that share files are chained so that no two tasks of one wave edit the same file; `ui/e2e/support/*` mocks are owned by the task that is running in each wave.
 
