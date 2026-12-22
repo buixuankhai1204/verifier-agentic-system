@@ -751,6 +751,52 @@ async fn a_failing_provider_call_leaves_neither_its_key_nor_the_github_token_in_
     }
 }
 
+struct SwitchesAfterAsking {
+    store: Arc<SqliteStore>,
+}
+
+impl AiProviders for SwitchesAfterAsking {
+    fn for_kind(&self, kind: ProviderKind) -> Arc<dyn AiProvider> {
+        let store = self.store.clone();
+        let other = ProviderKind::ALL
+            .into_iter()
+            .find(|candidate| *candidate != kind)
+            .unwrap();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let mut settings = Settings::new("model", 1_000, 20).unwrap();
+                settings.provider = other;
+                let mut tx = store.begin().await.unwrap();
+                store.save_settings(tx.as_mut(), &settings).await.unwrap();
+                tx.commit().await.unwrap();
+            })
+        });
+        Arc::new(Model {
+            echoes_the_key: true,
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_changed_while_the_learn_call_ran_still_has_its_key_hidden() {
+    let app = App::new().await;
+    app.choose(ProviderKind::Gemini).await;
+    app.watch("api", false).await;
+    let mut scanner = app.scanner();
+    scanner.learn.providers = Arc::new(SwitchesAfterAsking {
+        store: app.store.clone(),
+    });
+
+    scanner.run(Utc::now()).await.unwrap();
+
+    let error = app.status(Utc::now()).await[0].error.clone().unwrap();
+    assert!(error.contains("bad key [token]"), "{error}");
+    assert!(
+        !error.contains(&secret(SecretKind::AiKey(ProviderKind::Gemini))),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn each_scan_runs_the_learn_pass_and_a_new_repository_gets_the_first_one() {
     let app = App::new().await;

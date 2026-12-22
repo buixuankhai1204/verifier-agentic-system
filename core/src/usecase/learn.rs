@@ -43,8 +43,18 @@ pub enum LearnError {
     NoToken(&'static str),
     #[error("no {0} key is saved")]
     NoAiKey(&'static str),
+    #[error("the {name} key could not be read: {error}")]
+    AiKeyUnreadable {
+        name: &'static str,
+        error: SecretError,
+    },
     #[error(transparent)]
     Keychain(#[from] SecretError),
+    #[error("{name}: {error}")]
+    ProviderFailed {
+        name: &'static str,
+        error: AgentLoopError,
+    },
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -227,7 +237,11 @@ impl Learn {
         let ai_key = self
             .secrets
             .read(SecretKind::AiKey(kind))
-            .await?
+            .await
+            .map_err(|error| LearnError::AiKeyUnreadable {
+                name: kind.display_name(),
+                error,
+            })?
             .ok_or(LearnError::NoAiKey(kind.display_name()))?;
         Ok(Job {
             repository,
@@ -613,6 +627,16 @@ impl Learn {
             tokens = budget.used().total(),
             "the learn pass ended"
         );
+        let reply = reply.map_err(|error| match error {
+            AgentLoopError::Provider(_)
+            | AgentLoopError::Refused(_)
+            | AgentLoopError::CutOff
+            | AgentLoopError::UnexpectedStop(_) => LearnError::ProviderFailed {
+                name: job.settings.provider.display_name(),
+                error,
+            },
+            other => LearnError::Agent(other),
+        });
         let proposals: Proposals = serde_json::from_str(&reply?)
             .map_err(|error| LearnError::InvalidOutput(error.to_string()))?;
         Ok(proposals.lessons)

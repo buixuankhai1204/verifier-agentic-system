@@ -183,19 +183,8 @@ impl Scan {
         tx.commit().await
     }
 
-    async fn active_provider(&self) -> Result<ProviderKind, StoreError> {
-        let mut tx = self.transactor.begin().await?;
-        let provider = self.store.settings(&mut *tx).await?.provider;
-        tx.commit().await?;
-        Ok(provider)
-    }
-
     async fn hidden(&self, mut reason: String) -> String {
-        let active = match self.active_provider().await {
-            Ok(kind) => vec![kind],
-            Err(_) => ProviderKind::ALL.to_vec(),
-        };
-        let kinds = active
+        let kinds = ProviderKind::ALL
             .into_iter()
             .map(SecretKind::AiKey)
             .chain([SecretKind::GithubToken]);

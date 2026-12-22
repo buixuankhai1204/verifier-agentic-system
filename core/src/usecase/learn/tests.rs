@@ -159,6 +159,7 @@ struct Model {
     open: Open,
     fails: Mutex<bool>,
     babbles: Mutex<bool>,
+    stops: Mutex<Option<StopReason>>,
     path: Mutex<Option<&'static str>>,
     asked: Mutex<Vec<String>>,
     meet: Mutex<Option<Arc<Barrier>>>,
@@ -218,7 +219,12 @@ impl AiProvider for Model {
             turn: AssistantTurn(Value::Null),
             text,
             tool_calls: Vec::new(),
-            stop: StopReason::EndTurn,
+            stop: self
+                .stops
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(StopReason::EndTurn),
             usage: Default::default(),
             model: "model-served".to_owned(),
             fell_back: false,
@@ -405,6 +411,7 @@ impl World {
             open: open.clone(),
             fails: Mutex::new(false),
             babbles: Mutex::new(false),
+            stops: Mutex::new(None),
             path: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
             meet: Mutex::new(None),
@@ -604,7 +611,7 @@ async fn a_failed_pass_leaves_the_mark_and_the_next_run_learns_the_same_feedback
 
     let failed = world.run(day(12)).await;
 
-    assert!(matches!(failed, Err(LearnError::Agent(_))));
+    assert!(matches!(failed, Err(LearnError::ProviderFailed { .. })));
     assert_eq!(world.mark(), Some(day(10)));
     assert!(world.lessons().is_empty() && world.memory.seen.lock().unwrap().is_empty());
 
@@ -800,4 +807,41 @@ async fn without_a_key_for_the_chosen_provider_the_run_names_it_and_asks_nobody(
     assert!(error.to_string().contains("OpenAI"), "{error}");
     assert!(world.requested.lock().unwrap().is_empty());
     assert_eq!(world.asked(), 0);
+}
+
+#[tokio::test]
+async fn a_provider_that_fails_refuses_or_is_cut_off_is_named_in_the_error() {
+    for kind in ProviderKind::ALL {
+        for stop in [
+            None,
+            Some(StopReason::Refusal(None)),
+            Some(StopReason::CutOff),
+            Some(StopReason::Other("odd".to_owned())),
+        ] {
+            let world = World::new();
+            *world.chosen.lock().unwrap() = (kind, kind);
+            *world.model.fails.lock().unwrap() = stop.is_none();
+            *world.model.stops.lock().unwrap() = stop;
+
+            let error = world.run(day(12)).await.unwrap_err().to_string();
+
+            assert!(error.starts_with(kind.display_name()), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_keychain_names_the_chosen_provider_and_asks_nobody() {
+    let mut world = World::new();
+    *world.chosen.lock().unwrap() = (ProviderKind::Gemini, ProviderKind::Gemini);
+    let mut secrets = MockSecretStore::new();
+    secrets
+        .expect_read()
+        .returning(|_| Err(SecretError::Failed("locked".to_owned())));
+    world.learn.secrets = Arc::new(secrets);
+
+    let error = world.run(day(12)).await.unwrap_err().to_string();
+
+    assert!(error.contains("Google Gemini"), "{error}");
+    assert!(world.requested.lock().unwrap().is_empty());
 }
