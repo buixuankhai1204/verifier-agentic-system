@@ -2,7 +2,7 @@
 id: 98-place-comments-across-long-flows
 title: Review comments point at the right place when a flow has many parts
 issue: 98
-status: running
+status: integrating
 merge_policy: auto
 services: [pr-reviewer]
 approved_by: buixuankhai1204

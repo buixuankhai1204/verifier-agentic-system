@@ -207,3 +207,9 @@ flowchart LR
 
 Changes after approval. Splitting a task or adding a fix task is recorded here; a change to a
 requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
+
+- T9 (PR 115) also changed `core/src/usecase/run_review.rs` and one line of
+  `core/src/usecase/review_passes.rs`, outside its Files list, so a rejected candidate whose place
+  nobody checked shows no line number (R4). No requirement or diagram changed.
+- Run note: a `target` folder seeded from another worktree gave one verifier run 13 tests instead of
+  431. Verifier runs after that used their own `CARGO_TARGET_DIR`; do the same at integration.
