@@ -458,3 +458,25 @@ async fn an_empty_key_is_rejected_without_a_request() {
     assert_eq!(error, AiError::Rejected);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[test]
+fn the_production_provider_targets_the_fixed_openai_host() {
+    let provider = OpenAiProvider::new().unwrap();
+
+    assert_eq!(provider.base_url(), "https://api.openai.com/");
+}
+
+#[tokio::test]
+async fn a_base_url_with_a_path_prefix_keeps_the_prefix() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/proxy/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer("fine")))
+        .mount(&server)
+        .await;
+    let provider = OpenAiProvider::with_base_url(&format!("{}/proxy", server.uri())).unwrap();
+
+    let reply = provider.reply(&key(), &prompt(), &history()).await.unwrap();
+
+    assert_eq!(reply.text, "fine");
+}

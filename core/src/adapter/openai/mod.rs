@@ -29,10 +29,19 @@ pub struct OpenAiProvider {
 
 impl OpenAiProvider {
     pub fn new() -> Result<Self, AiError> {
-        Self::with_base_url(BASE_URL)
+        Self::build(BASE_URL)
     }
 
+    #[cfg(feature = "test-util")]
     pub fn with_base_url(base: &str) -> Result<Self, AiError> {
+        Self::build(base)
+    }
+
+    pub fn base_url(&self) -> &str {
+        self.base.as_str()
+    }
+
+    fn build(base: &str) -> Result<Self, AiError> {
         let base = Url::parse(base).map_err(|error| AiError::InvalidRequest(error.to_string()))?;
         if base.cannot_be_a_base() {
             return Err(AiError::InvalidRequest("bad base URL".to_owned()));
@@ -68,9 +77,8 @@ impl OpenAiProvider {
     }
 
     fn url(&self, path: &str) -> Result<Url, AiError> {
-        self.base
-            .join(path)
-            .map_err(|error| AiError::InvalidRequest(error.to_string()))
+        let joined = format!("{}{path}", self.base.as_str().trim_end_matches('/'));
+        Url::parse(&joined).map_err(|error| AiError::InvalidRequest(error.to_string()))
     }
 
     fn delay(&self, error: &AiError, attempt: u32) -> Duration {
