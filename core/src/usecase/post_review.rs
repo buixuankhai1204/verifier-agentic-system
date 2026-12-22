@@ -3,7 +3,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::domain::anchoring::clean_text;
+use crate::domain::anchoring::{clean_text, with_flow};
 use crate::domain::finding::{DiffSide, Finding, Placement, Verdict};
 use crate::domain::repository::Repository;
 use crate::domain::review::{GithubIds, IllegalTransition, Review, ReviewStatus};
@@ -197,10 +197,13 @@ fn submission(head: &str, findings: &[Finding]) -> NewReview {
                 },
                 line: u64::from(location.line),
                 start_line: None,
-                body: clean_text(&format!(
-                    "**{}**\n\n{}",
-                    finding.severity.label(),
-                    finding.body
+                body: clean_text(&with_flow(
+                    clean_text(&format!(
+                        "**{}**\n\n{}",
+                        finding.severity.label(),
+                        finding.body
+                    )),
+                    &finding.trail,
                 )),
             })
         })

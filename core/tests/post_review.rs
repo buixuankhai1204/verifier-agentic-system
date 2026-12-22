@@ -6,7 +6,7 @@ use chrono::Utc;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::finding::{
-    DiffSide, Finding, Location, Placement, Severity, Verdict,
+    DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
 use pr_reviewer_core::domain::repository::Repository;
 use pr_reviewer_core::domain::review::{
@@ -445,6 +445,67 @@ async fn the_posted_review_is_built_from_the_confirmed_findings_and_cleaned() {
         format!(
             "**should fix** `src/'@team.rs:3`\n\nOpen:\n```\nlet a = 1;\n```\n\n\
              **should fix** `src/b.rs:3`\n\nAsk someone.\n\n\
+             <!-- pr-reviewer head={HEAD} -->\n{AI_LINE}"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_posted_review_lists_the_flow_under_each_line_comment_and_summary_entry() {
+    let step = |role, path: &str, line, side, checked| TrailStep {
+        role,
+        path: path.to_owned(),
+        line,
+        side,
+        checked,
+    };
+    let flow = vec![
+        step(TrailRole::Cause, "src/a.rs", 3, DiffSide::Right, true),
+        step(TrailRole::Through, "src/gone.rs", 9, DiffSide::Left, true),
+        step(
+            TrailRole::Breaks,
+            "src/unseen.rs",
+            5,
+            DiffSide::Right,
+            false,
+        ),
+        step(TrailRole::Fix, "src/fix.rs", 12, DiffSide::Right, true),
+    ];
+    let with_trail = |placement, body, trail| Finding {
+        trail,
+        ..finding(placement, "src/a.rs", body)
+    };
+    let app = App::with_draft(vec![
+        with_trail(Placement::Line, "This panics.", flow.clone()),
+        with_trail(Placement::Summary, "This leaks.", flow),
+        with_trail(
+            Placement::Summary,
+            "This hangs.",
+            vec![step(
+                TrailRole::Cause,
+                "src/a.rs",
+                3,
+                DiffSide::Right,
+                false,
+            )],
+        ),
+    ])
+    .await;
+
+    app.post().await.unwrap();
+
+    let sent = app.github.pull().submitted[0].clone();
+    let listed = "Flow:\n\n1. cause: `src/a.rs:3`\n\
+                  2. through: `src/gone.rs:9` (removed line)\n3. fix: `src/fix.rs:12`";
+    assert_eq!(
+        sent["comments"][0]["body"],
+        format!("**should fix**\n\nThis panics.\n\n{listed}")
+    );
+    assert_eq!(
+        sent["body"],
+        format!(
+            "**should fix** `src/a.rs:3`\n\nThis leaks.\n\n{listed}\n\n\
+             **should fix** `src/a.rs`\n\nThis hangs.\n\n\
              <!-- pr-reviewer head={HEAD} -->\n{AI_LINE}"
         )
     );

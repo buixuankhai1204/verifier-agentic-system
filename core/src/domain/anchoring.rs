@@ -254,6 +254,52 @@ pub(super) fn hunk_start(header: &str) -> Option<(u32, u32)> {
     Some((start('-')?, start('+')?))
 }
 
+pub fn place_of(location: &Location, trail: &[TrailStep]) -> String {
+    let checked = trail.is_empty()
+        || trail.iter().any(|step| {
+            step.checked
+                && step.path == location.path
+                && step.line == location.line
+                && step.side == location.side
+        });
+    let path = inside_code_span(&location.path);
+    if checked {
+        format!("`{path}:{}`", location.line)
+    } else {
+        format!("`{path}`")
+    }
+}
+
+pub fn with_flow(entry: String, trail: &[TrailStep]) -> String {
+    let places: Vec<String> = trail
+        .iter()
+        .filter(|step| step.checked)
+        .zip(1..)
+        .map(|(step, number)| {
+            let role = match step.role {
+                TrailRole::Cause => "cause",
+                TrailRole::Through => "through",
+                TrailRole::Breaks => "breaks",
+                TrailRole::Fix => "fix",
+            };
+            let path = inside_code_span(&step.path);
+            let removed = match step.side {
+                DiffSide::Left => " (removed line)",
+                DiffSide::Right => "",
+            };
+            format!("{number}. {role}: `{path}:{}`{removed}", step.line)
+        })
+        .collect();
+    if places.len() < 2 {
+        return entry;
+    }
+    format!("{}\n\nFlow:\n\n{}", close_fence(&entry), places.join("\n"))
+}
+
+fn inside_code_span(path: &str) -> String {
+    path.replace(|c: char| c == '`' || c.is_control(), "'")
+}
+
 pub fn clean_text(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
     loop {
@@ -477,6 +523,80 @@ mod tests {
         let mut moved = candidate("I think this panics.");
         moved.trail = cause(path, line, side);
         anchor(vec![moved], &files(), &[]).findings[0].placement
+    }
+
+    fn place_at(role: TrailRole, path: &str, line: u32, checked: bool) -> TrailStep {
+        TrailStep {
+            role,
+            path: path.to_owned(),
+            line,
+            side: DiffSide::Right,
+            checked,
+        }
+    }
+
+    #[test]
+    fn two_or_more_checked_places_are_listed_in_the_order_of_the_flow() {
+        let mut removed = place_at(TrailRole::Through, "src/b.rs", 7, true);
+        removed.side = DiffSide::Left;
+        let trail = [
+            place_at(TrailRole::Cause, "src/a.rs", 11, true),
+            removed,
+            place_at(TrailRole::Through, "src/invented.rs", 2, false),
+            place_at(TrailRole::Breaks, "src/c.rs", 3, true),
+            place_at(TrailRole::Fix, "src/d.rs", 40, true),
+        ];
+
+        assert_eq!(
+            with_flow("This panics.".to_owned(), &trail),
+            "This panics.\n\nFlow:\n\n1. cause: `src/a.rs:11`\n\
+             2. through: `src/b.rs:7` (removed line)\n\
+             3. breaks: `src/c.rs:3`\n4. fix: `src/d.rs:40`"
+        );
+    }
+
+    #[test]
+    fn fewer_than_two_checked_places_leave_the_entry_as_it_was() {
+        let entry = "Open:\n```".to_owned();
+        let one = [
+            place_at(TrailRole::Cause, "src/a.rs", 11, true),
+            place_at(TrailRole::Fix, "src/d.rs", 40, false),
+        ];
+
+        for trail in [&one[..], &[]] {
+            assert_eq!(with_flow(entry.clone(), trail), entry);
+        }
+    }
+
+    #[test]
+    fn a_hostile_path_stays_inside_its_list_item_and_an_open_fence_ends_before_the_list() {
+        let trail = [
+            place_at(TrailRole::Cause, "a`b\n\n@team ![x](u)\r<img>", 1, true),
+            place_at(TrailRole::Fix, "src/d.rs", 2, true),
+        ];
+
+        let listed = clean_text(&with_flow("Open:\n```\ncode".to_owned(), &trail));
+
+        assert_eq!(
+            listed,
+            "Open:\n```\ncode\n```\n\nFlow:\n\n\
+             1. cause: `a'b''@team ![x](u)'<img>:1`\n2. fix: `src/d.rs:2`"
+        );
+    }
+
+    #[test]
+    fn a_location_no_place_confirms_is_named_without_its_line() {
+        let location = Location {
+            path: "src/a.rs".to_owned(),
+            line: 11,
+            side: DiffSide::Right,
+        };
+        let unchecked = [place_at(TrailRole::Cause, "src/a.rs", 11, false)];
+        let checked = [place_at(TrailRole::Cause, "src/a.rs", 11, true)];
+
+        assert_eq!(place_of(&location, &unchecked), "`src/a.rs`");
+        assert_eq!(place_of(&location, &checked), "`src/a.rs:11`");
+        assert_eq!(place_of(&location, &[]), "`src/a.rs:11`");
     }
 
     #[test]
