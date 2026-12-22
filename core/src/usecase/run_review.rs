@@ -471,6 +471,12 @@ fn coverage(examined: &Examined, report: &RunReport) -> Coverage {
             examined.lessons_left_out
         ));
     }
+    if examined.outcome.unchecked > 0 {
+        notes.push(format!(
+            "places named by the model that could not be checked against the code: {}",
+            examined.outcome.unchecked
+        ));
+    }
     Coverage {
         files_read: files_read.into_iter().cloned().collect(),
         files_skipped: left_out.clone(),
@@ -495,6 +501,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
             placed.placement,
             Some(placed.scenario),
             placed.body,
+            placed.trail,
         )
     });
     let rejected = outcome
@@ -512,12 +519,13 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 placement,
                 candidate.scenario,
                 candidate.body,
+                Vec::new(),
             )
         });
     confirmed
         .chain(rejected)
         .map(
-            |(severity, verdict, location, placement, scenario, body)| Finding {
+            |(severity, verdict, location, placement, scenario, body, trail)| Finding {
                 id: Uuid::now_v7(),
                 review_id,
                 severity,
@@ -526,7 +534,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 placement,
                 scenario,
                 body,
-                trail: Vec::new(),
+                trail,
             },
         )
         .collect()
@@ -1259,7 +1267,10 @@ mod tests {
         assert_eq!(state.coverage.checks_applied, ["src/*.rs"]);
         assert_eq!(
             state.coverage.notes,
-            ["GitHub returned only 2 of 3 changed files"]
+            [
+                "GitHub returned only 2 of 3 changed files",
+                "places named by the model that could not be checked against the code: 1",
+            ]
         );
         assert!(state.summary.starts_with("**blocker** `src/a.rs:40`\n\n"));
         assert!(state.summary.contains("This loses the total."));
@@ -1276,6 +1287,14 @@ mod tests {
         assert_eq!(rejected, [("is slow", "refuted: bounded by the caller")]);
         assert_eq!(ran.findings.len(), 3);
         assert!(ran.findings.iter().all(|f| f.review_id == state.id));
+        for finding in &ran.findings {
+            let lines: Vec<u32> = finding.trail.iter().map(|step| step.line).collect();
+            match finding.body.split('\n').next() {
+                Some("This panics.") => assert_eq!(lines, [1]),
+                Some("This loses the total.") => assert_eq!(lines, [40]),
+                _ => assert!(lines.is_empty()),
+            }
+        }
     }
 
     #[tokio::test]

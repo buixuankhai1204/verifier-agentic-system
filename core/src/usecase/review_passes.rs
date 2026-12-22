@@ -112,6 +112,7 @@ pub struct PassOutcome {
     pub findings: Vec<PlacedFinding>,
     pub rejected: Vec<DroppedCandidate>,
     pub left_out: Vec<String>,
+    pub unchecked: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -267,9 +268,9 @@ impl Suspect {
         Candidate {
             severity: self.severity.into(),
             location: self.location.and_then(Place::into_location),
-            caused_by: self.caused_by.and_then(Place::into_location),
             scenario: self.scenario,
             body: self.body,
+            trail: Vec::new(),
         }
     }
 }
@@ -574,6 +575,7 @@ impl ReviewPasses {
             findings: anchoring.findings,
             rejected,
             left_out: split.left_out,
+            unchecked,
         })
     }
 }
@@ -663,7 +665,6 @@ fn judge(
                 confirmed.push(Confirmed {
                     id,
                     suspect: Suspect {
-                        caused_by: None,
                         scenario: Some(scenario),
                         ..suspect
                     },
@@ -722,7 +723,6 @@ fn compose(
             .find(|comment| comment.id == finding.id)
             .and_then(|comment| Some((comment.severity, comment.body()?)));
         let mut candidate = finding.suspect.into_candidate();
-        candidate.location = trail_location(&finding.trail, diffs);
         match written {
             Some((severity, body)) => {
                 candidate.severity = if finding.unclear_intent {
@@ -731,12 +731,16 @@ fn compose(
                     severity.into()
                 };
                 candidate.body = body;
+                candidate.trail = finding.trail;
                 candidates.push(candidate);
             }
-            None => rejected.push(DroppedCandidate {
-                candidate,
-                reason: "the writing pass gave no complete comment".to_owned(),
-            }),
+            None => {
+                candidate.location = trail_location(&finding.trail, diffs);
+                rejected.push(DroppedCandidate {
+                    candidate,
+                    reason: "the writing pass gave no complete comment".to_owned(),
+                });
+            }
         }
     }
 }
@@ -1358,6 +1362,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unchecked_place_on_a_changed_line_takes_no_line_comment() {
+        let model = placing(vec![quoted(
+            "cause",
+            "src/a.rs",
+            2,
+            "right",
+            "invented_line()",
+        )]);
+
+        let outcome = placed(&model, holding(SUM_HEAD), SUM_PATCH).await.unwrap();
+
+        assert_eq!(outcome.findings[0].placement, Placement::Summary);
+        assert!(!outcome.findings[0].trail[0].checked);
+        assert_eq!(outcome.unchecked, 1);
+    }
+
+    #[tokio::test]
+    async fn the_fix_place_survives_when_the_comment_sits_on_the_cause() {
+        let model = placing(vec![
+            quoted("fix", "src/a.rs", 1, "right", "fn sum() {"),
+            quoted("cause", "src/a.rs", 2, "right", "total(new)"),
+        ]);
+
+        let outcome = placed(&model, holding(SUM_HEAD), SUM_PATCH).await.unwrap();
+
+        let finding = &outcome.findings[0];
+        assert_eq!(finding.location.line, 2);
+        assert_eq!(finding.placement, Placement::Line);
+        let kept: Vec<_> = finding
+            .trail
+            .iter()
+            .map(|step| (step.role, step.line, step.checked))
+            .collect();
+        assert_eq!(
+            kept,
+            [(TrailRole::Fix, 1, true), (TrailRole::Cause, 2, true)]
+        );
+        assert_eq!(outcome.unchecked, 0);
+    }
+
+    #[tokio::test]
     async fn a_left_place_is_never_read_from_the_mirror() {
         let model = placing(vec![quoted("cause", "src/a.rs", 2, "left", "total(new)")]);
 
@@ -1568,12 +1613,13 @@ mod tests {
             quoted("fix", "src/a.rs", 2, "right", "total(new)"),
         ]);
 
-        placed(&model, holding(SUM_HEAD), SUM_PATCH).await.unwrap();
+        let outcome = placed(&model, holding(SUM_HEAD), SUM_PATCH).await.unwrap();
 
         assert_eq!(lines_of(&written_trail(&model)), [json!(2)]);
         let sent = model.material(7)["findings"].to_string();
         assert!(!sent.contains("secret") && !sent.contains("zeroth"));
         assert_eq!(logged.0.lock().unwrap()[1..], ["moved=0", "unchecked=2"]);
+        assert_eq!(outcome.unchecked, 2);
     }
 
     #[tokio::test]
@@ -1707,9 +1753,12 @@ mod tests {
         assert_eq!(outcome.findings[0].location.path, "app/[id]/@modal.tsx");
         assert_eq!(outcome.findings[0].placement, Placement::Summary);
         assert_eq!(outcome.rejected.len(), hostile.len());
-        assert!(outcome.rejected.iter().all(|dropped| {
-            dropped.candidate.location.is_none() && dropped.candidate.caused_by.is_none()
-        }));
+        assert!(
+            outcome
+                .rejected
+                .iter()
+                .all(|dropped| { dropped.candidate.location.is_none() })
+        );
     }
 
     #[tokio::test]
@@ -1774,6 +1823,12 @@ mod tests {
                 .all(|dropped| dropped.reason == "the writing pass gave no complete comment")
         );
         assert_eq!(outcome.rejected.len(), 2);
+        assert!(
+            outcome
+                .rejected
+                .iter()
+                .all(|dropped| dropped.candidate.location.is_some())
+        );
     }
 
     #[tokio::test]
