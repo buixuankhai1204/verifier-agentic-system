@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { Chip } from '../ui/Chip';
 import { failed, Status, type Outcome } from '../ui/Status';
-import { editComment, removeComment, type Finding, type Severity } from './api';
+import { editComment, removeComment, type Finding, type Severity, type TrailStep } from './api';
 
 export const severityNames: Record<Severity, string> = {
   blocker: 'Blocker',
@@ -10,6 +10,22 @@ export const severityNames: Record<Severity, string> = {
   nit: 'Nit',
   question: 'Question',
 };
+
+const roleNames: Record<TrailStep['role'], string> = {
+  cause: 'Cause',
+  through: 'Through',
+  breaks: 'Breaks',
+  fix: 'Fix',
+};
+
+function lineIsUnchecked({ path, line, side, trail }: Finding) {
+  return (
+    trail.length > 0 &&
+    !trail.some(
+      (step) => step.checked && step.path === path && step.line === line && step.side === side,
+    )
+  );
+}
 
 export interface Drafting {
   busy: boolean;
@@ -172,6 +188,7 @@ export function Candidate({
   titleId?: string;
   body?: boolean;
 }) {
+  const unchecked = lineIsUnchecked(finding);
   return (
     <>
       <p id={titleId}>
@@ -181,15 +198,36 @@ export function Candidate({
         {finding.path === null ? null : (
           <>
             {' '}
-            <code>
-              {finding.path}:{finding.line}
-            </code>
-            {finding.side === 'left' ? ' (removed line)' : null}
+            <code>{unchecked ? finding.path : `${finding.path}:${finding.line}`}</code>
+            {!unchecked && finding.side === 'left' ? ' (removed line)' : null}
           </>
         )}
       </p>
       {body ? <p className="text">{finding.body}</p> : null}
       {finding.scenario ? <p className="text muted">Scenario: {finding.scenario}</p> : null}
+      {finding.trail.length > 0 ? <Flow trail={finding.trail} /> : null}
+    </>
+  );
+}
+
+function Flow({ trail }: { trail: TrailStep[] }) {
+  const labelId = useId();
+
+  return (
+    <>
+      <p id={labelId} className="muted">
+        Flow
+      </p>
+      <ol className="flow" aria-labelledby={labelId}>
+        {trail.map((step, position) => (
+          <li key={position}>
+            {roleNames[step.role]}:{' '}
+            <code>{step.checked ? `${step.path}:${step.line}` : step.path}</code>
+            {step.checked && step.side === 'left' ? ' (removed line)' : null}
+            {step.checked ? null : <span className="muted"> (not checked)</span>}
+          </li>
+        ))}
+      </ol>
     </>
   );
 }
