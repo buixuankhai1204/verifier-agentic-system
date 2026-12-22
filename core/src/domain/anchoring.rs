@@ -369,18 +369,72 @@ fn opening_fence(line: &str) -> Option<&str> {
 }
 
 pub fn close_fence(text: &str) -> String {
-    let mut open: Option<&str> = None;
+    let mut open: Option<(&str, usize)> = None;
+    let mut items: Vec<usize> = Vec::new();
     for line in text.lines() {
-        match open {
-            Some(marker) if closes(line, marker) => open = None,
-            Some(_) => {}
-            None => open = fence_run(outdented(line)),
+        let width = line.len() - line.trim_start_matches(' ').len();
+        let blank = line.trim().is_empty();
+        if let Some((marker, indent)) = open {
+            if blank || width >= indent {
+                if closes(&line[indent.min(width)..], marker) {
+                    open = None;
+                }
+                continue;
+            }
+            open = None;
         }
+        if blank {
+            continue;
+        }
+        items.retain(|&item| item <= width);
+        let mut column = items.last().copied().unwrap_or(0);
+        while let Some(item) = line.get(column..).and_then(list_item_width) {
+            column += item;
+            items.push(column);
+        }
+        let inside = items.last().copied().unwrap_or(0);
+        open = line
+            .get(column..)
+            .and_then(|content| fence_run(outdented(content)))
+            .map(|marker| (marker, inside));
     }
     match open {
-        Some(marker) => format!("{}\n{marker}", text.trim_end_matches('\n')),
-        None => text.to_owned(),
+        Some((marker, 0)) => format!("{}\n{marker}", text.trim_end_matches('\n')),
+        _ => text.to_owned(),
     }
+}
+
+fn list_item_width(line: &str) -> Option<usize> {
+    let item = outdented(line);
+    if is_thematic_break(item) {
+        return None;
+    }
+    let digits = item.len() - item.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let delimiters: &[char] = match digits {
+        0 => &['-', '+', '*'],
+        1..=9 => &['.', ')'],
+        _ => return None,
+    };
+    let after = item[digits..].strip_prefix(delimiters)?;
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    let padding = match spaces {
+        0 if !after.is_empty() => return None,
+        1..=4 => spaces,
+        _ => 1,
+    };
+    Some(line.len() - after.len() + padding)
+}
+
+fn is_thematic_break(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    let Some(mark @ ('-' | '*')) = marks.next() else {
+        return false;
+    };
+    let mut count = 1;
+    marks.all(|c| {
+        count += 1;
+        c == mark
+    }) && count >= 3
 }
 
 fn outdented(line: &str) -> &str {
@@ -625,6 +679,48 @@ mod tests {
             "plain",
         ] {
             assert_eq!(close_fence(complete), complete);
+        }
+    }
+
+    #[test]
+    fn a_fence_inside_a_list_item_gets_no_bare_closing_line() {
+        for contained in [
+            "1. ```\n   code\n   ```",
+            "- ```\n  code\n  ```",
+            "1. ```\n   code",
+            "- ```\n\n  code",
+            "- - ```\n    code\n    ```",
+            "10. item\n\n    ```\n    code\n    ```",
+        ] {
+            assert_eq!(close_fence(contained), contained);
+        }
+        for (open, closed) in [
+            ("- - -\n  ```\ncode", "- - -\n  ```\ncode\n```"),
+            (
+                "- item\n\n  ```\n  code\n```",
+                "- item\n\n  ```\n  code\n```\n```",
+            ),
+            (
+                "1. ```\n   code\n   ```\n```\nmore",
+                "1. ```\n   code\n   ```\n```\nmore\n```",
+            ),
+        ] {
+            assert_eq!(close_fence(open), closed);
+        }
+    }
+
+    #[test]
+    fn the_flow_follows_a_comment_with_a_fence_in_a_list_item() {
+        let trail = [
+            place_at(TrailRole::Cause, "src/a.rs", 1, true),
+            place_at(TrailRole::Fix, "src/d.rs", 2, true),
+        ];
+
+        for entry in ["1. ```\n   code\n   ```", "- ```\n  code\n  ```"] {
+            assert_eq!(
+                with_flow(entry.to_owned(), &trail),
+                format!("{entry}\n\nFlow:\n\n1. cause: `src/a.rs:1`\n2. fix: `src/d.rs:2`")
+            );
         }
     }
 

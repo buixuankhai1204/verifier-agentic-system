@@ -102,6 +102,7 @@ impl PostReview {
         };
         let number = draft.review.state().number;
         let reviewed = &draft.review.state().head_sha;
+        let submission = submission(reviewed, &draft.findings);
         let account = self.account(&token).await?;
         let pull = self
             .host
@@ -123,12 +124,7 @@ impl PostReview {
             return Ok(Delivery::HeadMoved);
         }
         self.host
-            .create_review(
-                &token,
-                &repo,
-                number,
-                &submission(reviewed, &draft.findings),
-            )
+            .create_review(&token, &repo, number, &submission)
             .await
             .map(Delivery::Posted)
             .map_err(reason)
