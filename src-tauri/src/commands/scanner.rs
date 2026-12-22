@@ -33,6 +33,7 @@ pub struct ScanPorts {
     pub store: Arc<dyn Store>,
     pub lessons: Arc<dyn LessonStore>,
     pub steps: Arc<dyn StepLog>,
+    pub wake: Arc<Notify>,
 }
 
 pub struct ScanFlows {
@@ -42,6 +43,8 @@ pub struct ScanFlows {
     review_now: ReviewNow,
     read_status: ReadScanStatus,
     queued: Notify,
+    #[allow(dead_code)]
+    wake: Arc<Notify>,
 }
 
 impl ScanFlows {
@@ -55,6 +58,7 @@ impl ScanFlows {
             store,
             lessons,
             steps,
+            wake,
         } = ports;
         let state = Arc::new(ScanState::default());
         Self {
@@ -108,6 +112,7 @@ impl ScanFlows {
                 state,
             },
             queued: Notify::new(),
+            wake,
         }
     }
 
