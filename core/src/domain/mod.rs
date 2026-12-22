@@ -4,6 +4,7 @@ pub mod checks;
 pub mod finding;
 pub mod lesson;
 pub mod pagination;
+pub mod provider;
 pub mod related;
 pub mod repository;
 pub mod review;

@@ -402,6 +402,7 @@ impl World {
         });
         store.expect_settings().returning(|_| {
             Ok(Settings {
+                provider: ProviderKind::Anthropic,
                 model: "model-asked".to_owned(),
                 token_budget: 1_000_000,
                 daily_review_limit: 20,

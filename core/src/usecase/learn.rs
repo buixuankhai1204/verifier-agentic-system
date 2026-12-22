@@ -13,6 +13,7 @@ use crate::domain::lesson::{
     Evidence, EvidenceSource, LESSON_TEXT_BYTES, Lesson, LessonStatus, path_glob,
 };
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::Review;
 use crate::platform::port::ai_provider::{AiProvider, ToolCall, ToolSpec};
@@ -223,7 +224,9 @@ impl Learn {
         Ok(Job {
             repository,
             settings,
-            ai_key: self.saved(SecretKind::AiKey, "AI key").await?,
+            ai_key: self
+                .saved(SecretKind::AiKey(ProviderKind::Anthropic), "AI key")
+                .await?,
             token: self.saved(SecretKind::GithubToken, "GitHub token").await?,
             now,
         })

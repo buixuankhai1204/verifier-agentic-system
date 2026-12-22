@@ -69,7 +69,7 @@ impl SecretStore for Keychain {
 
 fn account(kind: SecretKind) -> &'static str {
     match kind {
-        SecretKind::AiKey => "anthropic-api-key",
+        SecretKind::AiKey(provider) => provider.keychain_entry(),
         SecretKind::GithubToken => "github-token",
     }
 }

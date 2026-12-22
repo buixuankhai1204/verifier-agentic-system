@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
+use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::platform::port::ai_provider::AiProvider;
 use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
@@ -76,7 +77,7 @@ pub enum TokenKind {
 impl From<TokenKind> for SecretKind {
     fn from(kind: TokenKind) -> Self {
         match kind {
-            TokenKind::AiKey => Self::AiKey,
+            TokenKind::AiKey => Self::AiKey(ProviderKind::Anthropic),
             TokenKind::GithubToken => Self::GithubToken,
         }
     }
