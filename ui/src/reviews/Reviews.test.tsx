@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
-import { answer, never } from '../settings/testing';
+import { answer, never, type Call } from '../settings/testing';
 import { Reviews } from './Reviews';
 import { finding, page, review } from './testing';
 
@@ -232,4 +232,140 @@ test('the next page of reviews can be asked for', async () => {
   const asked = calls.filter((call) => call.command === 'list_reviews');
   expect(asked.map((call) => call.args)).toEqual([{ page: 1 }, { page: 2 }]);
   expect(screen.getByRole('heading', { name: 'Reviews' })).toHaveFocus();
+});
+
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+
+const asked = (calls: Call[]) =>
+  calls.filter((call) => call.command === 'list_reviews').map((call) => call.args);
+
+const chooseStatus = (name: string) =>
+  fireEvent.change(screen.getByRole('combobox', { name: 'Status' }), {
+    target: { value: name },
+  });
+
+test('each review shows a status chip, its repository, pull request number and age, and the list its count', async () => {
+  answer({
+    list_reviews: () =>
+      page([
+        review({ createdAt: hoursAgo(3), repository: 'acme/web', status: 'posted' }),
+        review({ id: 'r2', number: 8, repository: 'acme/api', status: 'failed', reason: 'x' }),
+      ]),
+  });
+
+  render(<Reviews />);
+
+  const [first] = (await screen.findAllByRole('article')) as [HTMLElement, ...HTMLElement[]];
+  expect(within(first).getByText('Posted', { selector: '.ui-chip' })).toBeInTheDocument();
+  expect(first).toHaveTextContent('#7 Cache the session');
+  expect(first).toHaveTextContent('acme/web');
+  expect(first).toHaveTextContent('3 hours ago');
+  expect(screen.getByText('2 reviews')).toBeInTheDocument();
+});
+
+test('choosing a status asks for that status from the first page and names it in the count', async () => {
+  const calls = answer({
+    list_reviews: (args) =>
+      args.status === 'failed'
+        ? page([review({ status: 'failed', reason: 'x' })], 1)
+        : { ...page([review()], 25), page: args.page },
+  });
+  render(<Reviews />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+  await screen.findByText('Page 2 of 2');
+
+  chooseStatus('failed');
+
+  expect(await screen.findByText('1 review (failed)')).toBeInTheDocument();
+  expect(asked(calls)).toEqual([{ page: 1 }, { page: 2 }, { page: 1, status: 'failed' }]);
+});
+
+test('changing the filter shows the loading state again until the new list arrives', async () => {
+  let resolve: (value: unknown) => void = () => {};
+  answer({
+    list_reviews: (args) =>
+      args.status === 'draft'
+        ? new Promise((done) => {
+            resolve = done;
+          })
+        : page([review({ title: 'Everything' })]),
+  });
+  render(<Reviews />);
+  await screen.findByText('#7 Everything');
+
+  chooseStatus('draft');
+
+  expect(screen.getByText('Loading reviews…')).toBeInTheDocument();
+  expect(screen.queryByText('#7 Everything')).not.toBeInTheDocument();
+  resolve(page([review({ title: 'Only drafts' })]));
+  expect(await screen.findByText('#7 Only drafts')).toBeInTheDocument();
+});
+
+test('a late answer for an earlier filter does not replace the list for the current one', async () => {
+  const noop: (value: unknown) => void = () => {};
+  const pending = { all: noop, draft: noop, posted: noop };
+  answer({
+    list_reviews: (args) =>
+      new Promise((done) => {
+        pending[(args.status ?? 'all') as keyof typeof pending] = done;
+      }),
+  });
+  render(<Reviews />);
+  chooseStatus('draft');
+  chooseStatus('posted');
+
+  pending.posted(page([review({ title: 'Posted one', status: 'posted' })]));
+  expect(await screen.findByText('#7 Posted one')).toBeInTheDocument();
+  pending.draft(page([review({ title: 'Draft one' })]));
+  pending.all(page([review({ title: 'Anything' })]));
+
+  await new Promise((later) => setTimeout(later, 20));
+  expect(screen.getByText('#7 Posted one')).toBeInTheDocument();
+  expect(screen.queryByText('#7 Draft one')).not.toBeInTheDocument();
+  expect(screen.queryByText('#7 Anything')).not.toBeInTheDocument();
+});
+
+test('a filter with no match says so and can go back to every review', async () => {
+  const calls = answer({
+    list_reviews: (args) => (args.status ? page([]) : page([review()])),
+  });
+  render(<Reviews />);
+  await screen.findByRole('article');
+  chooseStatus('stale');
+
+  expect(await screen.findByText('No stale review.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show all reviews' }));
+
+  expect(await screen.findByRole('article')).toHaveTextContent('#7 Cache the session');
+  expect(screen.getByRole('combobox', { name: 'Status' })).toHaveValue('all');
+  expect(screen.getByRole('heading', { name: 'Reviews' })).toHaveFocus();
+  expect(asked(calls).at(-1)).toEqual({ page: 1 });
+});
+
+test('a refused filtered list is tried again with the same filter', async () => {
+  let attempts = 0;
+  const calls = answer({
+    list_reviews: (args) =>
+      args.status && (attempts += 1) === 1 ? Promise.reject('the database is locked') : page([]),
+  });
+  render(<Reviews />);
+  await screen.findByText('No review yet.');
+  chooseStatus('draft');
+  expect(await screen.findByRole('alert')).toHaveTextContent('the database is locked');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+  expect(await screen.findByText('No draft review.')).toBeInTheDocument();
+  expect(asked(calls).slice(-2)).toEqual([
+    { page: 1, status: 'draft' },
+    { page: 1, status: 'draft' },
+  ]);
+});
+
+test('an empty list tells the user how reviews start', async () => {
+  answer();
+
+  render(<Reviews />);
+
+  expect(await screen.findByText(/Watch a repository in Settings/)).toBeInTheDocument();
 });

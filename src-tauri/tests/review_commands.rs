@@ -207,6 +207,8 @@ async fn a_draft_is_read_and_changed_without_reaching_github_until_it_is_posted(
     assert_eq!(reviews["total"], json!(1));
     assert_eq!(reviews["perPage"], json!(5));
     assert_eq!(reviews["items"][0]["status"], json!("draft"));
+    assert_eq!(reviews["items"][0]["repository"], json!("acme/web"));
+    assert!(reviews["items"][0]["createdAt"].is_string());
     assert_eq!(reviews["items"][0]["filesRead"], json!(["src/a.rs"]));
     assert_eq!(findings["total"], json!(2));
     assert_eq!(findings["items"][0]["id"], json!(shell.rejected));
@@ -317,4 +319,21 @@ async fn a_review_with_no_steps_is_an_empty_untruncated_page_and_an_unknown_revi
         ),
         Err(json!("there is no such review"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_review_list_can_be_filtered_by_status() {
+    let github = github().await;
+    let shell = Shell::with_draft(&github).await;
+
+    let drafts = shell
+        .call("list_reviews", json!({"page": 1, "status": "draft"}))
+        .unwrap();
+    let posted = shell
+        .call("list_reviews", json!({"page": 1, "status": "posted"}))
+        .unwrap();
+
+    assert_eq!(drafts["total"], json!(1));
+    assert_eq!(posted["total"], json!(0));
+    assert_eq!(posted["items"], json!([]));
 }

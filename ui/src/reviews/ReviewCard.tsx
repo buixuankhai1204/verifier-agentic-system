@@ -1,4 +1,5 @@
-import { useCallback, useId, useRef, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { Chip } from '../ui/Chip';
 import { done, failed, Status, type Outcome } from '../ui/Status';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { useLoaded } from '../ui/useLoaded';
@@ -7,9 +8,11 @@ import {
   postReview,
   reviewNow,
   type Finding,
+  type ListedReview,
   type Review,
   type ReviewStatus,
 } from './api';
+import { ageOf } from './age';
 import { Candidate, Comment, type Drafting } from './Comment';
 
 const statusNames: Record<ReviewStatus, string> = {
@@ -60,19 +63,30 @@ const queuedResult = (review: Review): Answered => ({
   outcome: done('Queued for review.'),
 });
 
-export function ReviewCard({ review, changed }: { review: Review; changed: () => void }) {
+const toneOf = (status: ReviewStatus) =>
+  status === 'posted'
+    ? 'success'
+    : status === 'failed' || status === 'stale'
+      ? 'danger'
+      : 'neutral';
+
+export function ReviewCard({ review, changed }: { review: ListedReview; changed: () => void }) {
+  const [now] = useState(Date.now);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [editors, setEditors] = useState(0);
-  const [answered, setAnswered] = useState<{ from: Review; to: Review } | null>(null);
+  const [answered, setAnswered] = useState<{ from: ListedReview; to: Review } | null>(null);
   const [result, setResult] = useState<Answered | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const action = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const holdId = useId();
-  const current = answered?.from === review ? answered.to : review;
+  const current = useMemo(
+    () => (answered?.from === review ? { ...review, ...answered.to } : review),
+    [answered, review],
+  );
   const outcome = result?.status === current.status ? result.outcome : null;
   const why = explanation(current);
   const held = editors > 0;
@@ -120,8 +134,13 @@ export function ReviewCard({ review, changed }: { review: Review; changed: () =>
         <h3 id={titleId} ref={heading} tabIndex={-1}>
           #{current.number} {current.title}
         </h3>
-        <p className="muted">
-          {statusNames[current.status]} · commit {shortSha(current.headSha)}
+        <p className="review-meta muted">
+          <Chip tone={toneOf(current.status)}>{statusNames[current.status]}</Chip>
+          <span>{current.repository}</span>
+          <time dateTime={current.createdAt} title={current.createdAt}>
+            {ageOf(current.createdAt, now)}
+          </time>
+          <span>commit {shortSha(current.headSha)}</span>
         </p>
         {why && why !== outcome?.text ? (
           <p className={current.status === 'failed' || draft ? 'danger' : undefined}>{why}</p>

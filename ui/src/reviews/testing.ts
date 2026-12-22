@@ -1,10 +1,12 @@
-import type { Finding, Review } from './api';
+import type { Finding, ListedReview } from './api';
 
-export const review = (changed: Partial<Review> = {}): Review => ({
+export const review = (changed: Partial<ListedReview> = {}): ListedReview => ({
   id: 'r1',
   number: 7,
   title: 'Cache the session',
   headSha: '0123456789abcdef0123456789abcdef01234567',
+  createdAt: '2026-05-01T10:00:00+00:00',
+  repository: 'acme/web',
   status: 'draft',
   reason: null,
   summary: 'One problem in session handling.',
