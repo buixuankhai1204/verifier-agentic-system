@@ -13,6 +13,10 @@ const watched = {
 async function open(page: Page, responses: IpcResponses = {}) {
   await mockIpc(page, { ...emptySettings, ...responses });
   await page.goto('/');
+  await page
+    .getByRole('navigation', { name: 'Views' })
+    .getByRole('button', { name: 'Settings' })
+    .click();
   await expect(page.getByLabel('Model')).toBeVisible();
 }
 

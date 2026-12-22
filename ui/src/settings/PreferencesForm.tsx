@@ -1,7 +1,8 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
 import { preferences, savePreferences, type Preferences } from './api';
-import { done, failed, LoadFailed, Status, type Outcome } from './Status';
-import { useLoaded } from './useLoaded';
+import { done, failed, Status, type Outcome } from '../ui/Status';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { useLoaded } from '../ui/useLoaded';
 
 const LARGEST_LIMIT = 4_294_967_295;
 
@@ -12,7 +13,7 @@ export function PreferencesSection() {
     <section aria-labelledby="preferences-heading">
       <h2 id="preferences-heading">Review preferences</h2>
       {loaded.status === 'loading' ? <p>Loading preferences…</p> : null}
-      {loaded.status === 'failed' ? <LoadFailed reason={loaded.reason} retry={retry} /> : null}
+      {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' ? <PreferencesForm initial={loaded.value} /> : null}
     </section>
   );

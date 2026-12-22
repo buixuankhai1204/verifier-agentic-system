@@ -1,7 +1,8 @@
 import { useId, useRef, useState, type SyntheticEvent } from 'react';
 import { deleteToken, savedTokens, saveToken, type TokenKind } from './api';
-import { done, failed, LoadFailed, Status, type Outcome } from './Status';
-import { useLoaded } from './useLoaded';
+import { done, failed, Status, type Outcome } from '../ui/Status';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { useLoaded } from '../ui/useLoaded';
 
 export function Tokens() {
   const { loaded, retry } = useLoaded(savedTokens);
@@ -13,7 +14,7 @@ export function Tokens() {
         Each token is checked with its provider, then kept only in the OS keychain.
       </p>
       {loaded.status === 'loading' ? <p>Reading the keychain…</p> : null}
-      {loaded.status === 'failed' ? <LoadFailed reason={loaded.reason} retry={retry} /> : null}
+      {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' ? (
         <>
           <TokenForm kind="aiKey" label="AI key" initiallySaved={loaded.value.aiKey} />

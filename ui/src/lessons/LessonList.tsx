@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import type { Repository } from '../settings/api';
-import { done, LoadFailed, Status, type Outcome } from '../settings/Status';
-import { useLoaded } from '../settings/useLoaded';
+import { done, Status, type Outcome } from '../ui/Status';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { useLoaded } from '../ui/useLoaded';
 import { listLessons, type LessonStatus } from './api';
 import { LessonRow } from './LessonRow';
 import { Pages } from './Pages';
@@ -51,7 +52,7 @@ export function LessonList({
       </h3>
       <Status outcome={outcome} />
       {loaded.status === 'loading' ? <p>Loading lessons…</p> : null}
-      {loaded.status === 'failed' ? <LoadFailed reason={loaded.reason} retry={retry} /> : null}
+      {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' && loaded.value.total === 0 ? (
         <p className="muted">No {status} lesson.</p>
       ) : null}

@@ -8,6 +8,7 @@
   --color-on-accent: light-dark(#ffffff, #10131a);
   --color-success: light-dark(#1d6b35, #7fd399);
   --color-danger: light-dark(#b3261e, #ff9d96);
+  --color-focus: light-dark(#1f56c4, #ffd479);
   --space-2: 0.5rem;
   --space-4: 1rem;
   --space-6: 2rem;
