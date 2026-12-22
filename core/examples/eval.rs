@@ -166,6 +166,15 @@ impl From<RecordedSide> for DiffSide {
     }
 }
 
+impl From<DiffSide> for RecordedSide {
+    fn from(side: DiffSide) -> Self {
+        match side {
+            DiffSide::Left => Self::Left,
+            DiffSide::Right => Self::Right,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct RecordedPlace {
     path: String,
@@ -564,7 +573,16 @@ impl Reviewer {
                         line: finding.location.line,
                         scenario: finding.scenario,
                         body: finding.body,
-                        trail: Vec::new(),
+                        trail: finding
+                            .trail
+                            .into_iter()
+                            .map(|step| RecordedPlace {
+                                path: step.path,
+                                line: step.line,
+                                side: step.side.into(),
+                                checked: step.checked,
+                            })
+                            .collect(),
                     })
                     .collect();
             }
@@ -1043,6 +1061,13 @@ mod tests {
         assert!(asked[0].contains("R3 +     bus.publish(\\\"order.settled\\\""));
         assert!(asked[0].contains("bus.subscribe(\\\"order.paid\\\""));
         assert_eq!(recorded.tokens.input, 10 * asked.len() as u64);
+        let trail = &recorded.comments[0].trail;
+        assert_eq!(trail.len(), 1);
+        assert_eq!(
+            (trail[0].path.as_str(), trail[0].line, trail[0].checked),
+            ("worker/receipts.py", 2, true)
+        );
+        assert!(matches!(trail[0].side, RecordedSide::Right));
         let score = score_of(&case, &recorded);
         assert!(score.found() && score.false_alarms() == 0);
         assert!(score.comments[0].has_trigger && score.comments[0].has_fix);

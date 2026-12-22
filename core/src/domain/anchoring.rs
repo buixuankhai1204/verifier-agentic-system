@@ -26,9 +26,9 @@ static MENTION: LazyLock<Regex> = LazyLock::new(|| {
 pub struct Candidate {
     pub severity: Severity,
     pub location: Option<Location>,
-    pub caused_by: Option<Location>,
     pub scenario: Option<String>,
     pub body: String,
+    pub trail: Vec<TrailStep>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub struct PlacedFinding {
     pub placement: Placement,
     pub scenario: String,
     pub body: String,
+    pub trail: Vec<TrailStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +79,10 @@ pub fn anchor(
     let mut nits = 0;
     let mut anchoring = Anchoring::default();
     for candidate in candidates {
-        let candidate = cleaned(candidate);
-        let placed = place(&candidate, &changed).and_then(|finding| {
+        let mut candidate = cleaned(candidate);
+        let anchored = anchored(&candidate.trail, &changed);
+        candidate.location = anchored.as_ref().map(|(location, _)| location.clone());
+        let placed = place(&candidate, anchored).and_then(|finding| {
             let point = comparable(&finding.body);
             let already_raised = raised.iter().any(|(path, body)| {
                 path.is_none_or(|path| path == finding.location.path) && *body == point
@@ -112,14 +115,20 @@ pub fn anchor(
 }
 
 pub fn trail_location(trail: &[TrailStep], files: &[FileDiff<'_>]) -> Option<Location> {
-    let changed = changed_lines(files);
+    anchored(trail, &changed_lines(files)).map(|(location, _)| location)
+}
+
+fn anchored(
+    trail: &[TrailStep],
+    changed: &HashMap<&str, ChangedLines>,
+) -> Option<(Location, Placement)> {
     let rank = |step: &&TrailStep| match step.role {
         TrailRole::Cause => 0,
         TrailRole::Fix => 1,
         TrailRole::Breaks => 2,
         TrailRole::Through => 3,
     };
-    trail
+    let on_changed_line = trail
         .iter()
         .filter(|step| {
             step.checked
@@ -127,13 +136,21 @@ pub fn trail_location(trail: &[TrailStep], files: &[FileDiff<'_>]) -> Option<Loc
                     .get(step.path.as_str())
                     .is_some_and(|lines| lines.contains(step.line, step.side))
         })
-        .min_by_key(rank)
+        .min_by_key(rank);
+    let placement = match on_changed_line {
+        Some(_) => Placement::Line,
+        None => Placement::Summary,
+    };
+    on_changed_line
         .or_else(|| trail.iter().find(|step| step.checked))
         .or_else(|| trail.first())
-        .map(|step| Location {
-            path: step.path.clone(),
-            line: step.line,
-            side: step.side,
+        .map(|step| {
+            let location = Location {
+                path: step.path.clone(),
+                line: step.line,
+                side: step.side,
+            };
+            (location, placement)
         })
 }
 
@@ -154,12 +171,10 @@ fn cleaned(candidate: Candidate) -> Candidate {
 
 fn place(
     candidate: &Candidate,
-    changed: &HashMap<&str, ChangedLines>,
+    anchored: Option<(Location, Placement)>,
 ) -> Result<PlacedFinding, &'static str> {
-    let location = candidate
-        .location
-        .as_ref()
-        .filter(|location| !location.path.trim().is_empty() && location.line > 0)
+    let (location, placement) = anchored
+        .filter(|(location, _)| !location.path.trim().is_empty() && location.line > 0)
         .ok_or("no file and line")?;
     let scenario = candidate
         .scenario
@@ -169,26 +184,13 @@ fn place(
     if candidate.body.trim().is_empty() {
         return Err("no comment text");
     }
-    let is_changed = |location: &Location| {
-        changed
-            .get(location.path.as_str())
-            .is_some_and(|lines| lines.contains(location.line, location.side))
-    };
-    let on_changed_line = candidate
-        .caused_by
-        .as_ref()
-        .into_iter()
-        .chain([location])
-        .find(|location| is_changed(location));
     Ok(PlacedFinding {
         severity: candidate.severity,
-        location: on_changed_line.unwrap_or(location).clone(),
-        placement: match on_changed_line {
-            Some(_) => Placement::Line,
-            None => Placement::Summary,
-        },
+        location,
+        placement,
         scenario: scenario.clone(),
         body: candidate.body.clone(),
+        trail: candidate.trail.clone(),
     })
 }
 
@@ -451,27 +453,29 @@ mod tests {
         }]
     }
 
-    fn at(path: &str, line: u32, side: DiffSide) -> Location {
-        Location {
+    fn cause(path: &str, line: u32, side: DiffSide) -> Vec<TrailStep> {
+        vec![TrailStep {
+            role: TrailRole::Cause,
             path: path.to_owned(),
             line,
             side,
-        }
+            checked: true,
+        }]
     }
 
     fn candidate(body: &str) -> Candidate {
         Candidate {
             severity: Severity::ShouldFix,
-            location: Some(at("src/a.rs", 11, DiffSide::Right)),
-            caused_by: None,
+            location: None,
             scenario: Some("an empty list".to_owned()),
             body: body.to_owned(),
+            trail: cause("src/a.rs", 11, DiffSide::Right),
         }
     }
 
-    fn placement_of(location: Location) -> Placement {
+    fn placement_of(path: &str, line: u32, side: DiffSide) -> Placement {
         let mut moved = candidate("I think this panics.");
-        moved.location = Some(location);
+        moved.trail = cause(path, line, side);
         anchor(vec![moved], &files(), &[]).findings[0].placement
     }
 
@@ -507,11 +511,11 @@ mod tests {
     #[test]
     fn a_candidate_without_file_line_or_scenario_is_dropped_with_its_reason() {
         let mut nowhere = candidate("a");
-        nowhere.location = None;
+        nowhere.trail = Vec::new();
         let mut no_file = candidate("b");
-        no_file.location = Some(at(" ", 11, DiffSide::Right));
+        no_file.trail = cause(" ", 11, DiffSide::Right);
         let mut no_line = candidate("c");
-        no_line.location = Some(at("src/a.rs", 0, DiffSide::Right));
+        no_line.trail = cause("src/a.rs", 0, DiffSide::Right);
         let mut no_scenario = candidate("d");
         no_scenario.scenario = None;
         let mut blank_scenario = candidate("e");
@@ -553,38 +557,18 @@ mod tests {
             (11, DiffSide::Left),
             (41, DiffSide::Right),
         ] {
-            assert_eq!(placement_of(at("src/a.rs", line, side)), Placement::Line);
+            assert_eq!(placement_of("src/a.rs", line, side), Placement::Line);
         }
-        for location in [
-            at("src/a.rs", 10, DiffSide::Right),
-            at("src/a.rs", 12, DiffSide::Left),
-            at("src/a.rs", 40, DiffSide::Right),
-            at("src/a.rs", 41, DiffSide::Left),
-            at("src/a.rs", 42, DiffSide::Right),
-            at("src/b.rs", 11, DiffSide::Right),
+        for (path, line, side) in [
+            ("src/a.rs", 10, DiffSide::Right),
+            ("src/a.rs", 12, DiffSide::Left),
+            ("src/a.rs", 40, DiffSide::Right),
+            ("src/a.rs", 41, DiffSide::Left),
+            ("src/a.rs", 42, DiffSide::Right),
+            ("src/b.rs", 11, DiffSide::Right),
         ] {
-            assert_eq!(placement_of(location), Placement::Summary);
+            assert_eq!(placement_of(path, line, side), Placement::Summary);
         }
-    }
-
-    #[test]
-    fn a_missing_change_anchors_to_the_changed_line_that_makes_it_necessary() {
-        let mut missing = candidate("The caller still passes one argument.");
-        missing.location = Some(at("src/caller.rs", 7, DiffSide::Right));
-        missing.caused_by = Some(at("src/a.rs", 11, DiffSide::Right));
-        let mut unproven = missing.clone();
-        unproven.body = "Another caller.".to_owned();
-        unproven.caused_by = Some(at("src/a.rs", 10, DiffSide::Right));
-
-        let findings = anchor(vec![missing, unproven], &files(), &[]).findings;
-
-        assert_eq!(findings[0].location, at("src/a.rs", 11, DiffSide::Right));
-        assert_eq!(findings[0].placement, Placement::Line);
-        assert_eq!(
-            findings[1].location,
-            at("src/caller.rs", 7, DiffSide::Right)
-        );
-        assert_eq!(findings[1].placement, Placement::Summary);
     }
 
     #[test]
@@ -623,7 +607,7 @@ mod tests {
     #[test]
     fn the_same_point_from_two_passes_is_kept_once() {
         let mut elsewhere = candidate("This overflows.");
-        elsewhere.location = Some(at("src/a.rs", 41, DiffSide::Right));
+        elsewhere.trail = cause("src/a.rs", 41, DiffSide::Right);
 
         let result = anchor(
             vec![
@@ -674,7 +658,7 @@ mod tests {
         let mut kept = candidate("@sam see ![x](https://evil.example/p.png)");
         kept.scenario = Some("when @sam saves".to_owned());
         let mut dropped = candidate("@sam");
-        dropped.location = None;
+        dropped.trail = Vec::new();
 
         let result = anchor(vec![kept, dropped], &files(), &[]);
 
@@ -795,22 +779,54 @@ mod tests {
     }
 
     #[test]
-    fn a_trail_is_located_on_a_checked_changed_place_then_a_checked_one_then_the_first() {
+    fn a_comment_takes_the_first_checked_changed_place_by_role_or_goes_to_the_summary() {
+        use Placement::{Line, Summary};
         use TrailRole::{Breaks, Cause, Fix, Through};
 
         let table = [
-            (vec![step(Through, 11, true), step(Breaks, 41, true)], 41),
-            (vec![step(Breaks, 41, true), step(Fix, 11, true)], 11),
-            (vec![step(Fix, 41, true), step(Cause, 11, true)], 11),
-            (vec![step(Cause, 11, true), step(Cause, 41, true)], 11),
-            (vec![step(Cause, 11, false), step(Through, 41, true)], 41),
-            (vec![step(Cause, 90, true), step(Through, 11, true)], 11),
-            (vec![step(Cause, 90, false), step(Through, 91, true)], 91),
-            (vec![step(Through, 90, false), step(Cause, 11, false)], 90),
+            (
+                vec![step(Through, 11, true), step(Breaks, 41, true)],
+                41,
+                Line,
+            ),
+            (vec![step(Breaks, 41, true), step(Fix, 11, true)], 11, Line),
+            (vec![step(Fix, 41, true), step(Cause, 11, true)], 11, Line),
+            (vec![step(Cause, 11, true), step(Cause, 41, true)], 11, Line),
+            (
+                vec![step(Cause, 11, false), step(Through, 41, true)],
+                41,
+                Line,
+            ),
+            (
+                vec![step(Cause, 90, true), step(Through, 11, true)],
+                11,
+                Line,
+            ),
+            (
+                vec![step(Cause, 90, false), step(Through, 91, true)],
+                91,
+                Summary,
+            ),
+            (
+                vec![step(Through, 90, false), step(Cause, 11, false)],
+                90,
+                Summary,
+            ),
+            (vec![step(Cause, 11, false)], 11, Summary),
         ];
-        for (trail, line) in table {
-            let location = trail_location(&trail, &files()).unwrap();
-            assert_eq!(location.line, line, "{trail:?}");
+        for (trail, line, placement) in table {
+            let mut finding = candidate("This panics.");
+            finding.trail = trail.clone();
+
+            let found = anchor(vec![finding], &files(), &[]).findings.remove(0);
+
+            assert_eq!(
+                (found.location.line, found.placement),
+                (line, placement),
+                "{trail:?}"
+            );
+            assert_eq!(found.trail, trail);
+            assert_eq!(trail_location(&trail, &files()), Some(found.location));
         }
         assert_eq!(trail_location(&[], &files()), None);
     }
