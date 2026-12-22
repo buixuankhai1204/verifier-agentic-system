@@ -22,13 +22,14 @@
   list-style: none;
 }
 
-.lessons .lesson-list > li {
+.lessons .ui-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+}
+
+.lessons .ui-card > * {
+  max-width: 100%;
 }
 
 .lessons .lesson-list form {
@@ -50,4 +51,8 @@
 .lessons .confirm {
   display: grid;
   gap: var(--space-2);
+}
+
+.lessons .ui-chip {
+  justify-self: start;
 }

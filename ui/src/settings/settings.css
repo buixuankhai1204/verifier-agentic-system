@@ -26,7 +26,7 @@
   overflow-wrap: anywhere;
 }
 
-.settings input:not([type='checkbox']) {
+.settings input:not([type='checkbox']):not([type='radio']) {
   box-sizing: border-box;
   width: 100%;
   padding: var(--space-2);
@@ -79,9 +79,10 @@
 
 .settings .repositories form {
   margin: 0;
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+}
+
+.settings .repositories .ui-chip {
+  justify-self: start;
 }
 
 .settings .muted {
@@ -94,4 +95,18 @@
 
 .settings .danger {
   color: var(--color-danger);
+}
+
+.settings fieldset.providers {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings .provider-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }

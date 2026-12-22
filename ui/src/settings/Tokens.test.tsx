@@ -32,13 +32,13 @@ test('an accepted token is cleared from the window and marked saved', async () =
 test('a rejected token shows the reason and stays unsaved', async () => {
   answer({ save_token: refuse('the AI provider rejected the key') });
   render(<Tokens />);
-  const input = await enter('AI key', 'wrong');
+  const input = await enter('GitHub token', 'wrong');
 
-  save('AI key');
+  save('GitHub token');
 
   expect(await screen.findByRole('alert')).toHaveTextContent('the AI provider rejected the key');
   expect(input).toHaveAccessibleDescription('Not saved.');
-  expect(screen.queryByRole('button', { name: 'Delete AI key' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Delete GitHub token' })).not.toBeInTheDocument();
 
   fireEvent.change(input, { target: { value: 'other' } });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -47,10 +47,10 @@ test('a rejected token shows the reason and stays unsaved', async () => {
 test('a token being checked cannot be sent twice', async () => {
   const calls = answer({ save_token: never });
   render(<Tokens />);
-  await enter('AI key', 'typed');
+  await enter('GitHub token', 'typed');
 
-  save('AI key');
-  const busy = screen.getByRole('button', { name: 'Checking AI key…' });
+  save('GitHub token');
+  const busy = screen.getByRole('button', { name: 'Checking GitHub token…' });
   fireEvent.click(busy);
 
   expect(busy).toBeDisabled();
@@ -59,42 +59,42 @@ test('a token being checked cannot be sent twice', async () => {
 
 test('a saved token can be deleted', async () => {
   const calls = answer({
-    saved_tokens: () => ({ aiKey: true, githubToken: false }),
+    saved_tokens: () => ({ aiKey: false, githubToken: true }),
     delete_token: () => null,
   });
   render(<Tokens />);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Delete AI key' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete GitHub token' }));
 
-  expect(await screen.findByText('AI key deleted.')).toBeInTheDocument();
-  expect(screen.getByLabelText('AI key')).toHaveAccessibleDescription('Not saved.');
-  expect(calls).toContainEqual({ command: 'delete_token', args: { kind: 'aiKey' } });
+  expect(await screen.findByText('GitHub token deleted.')).toBeInTheDocument();
+  expect(screen.getByLabelText('GitHub token')).toHaveAccessibleDescription('Not saved.');
+  expect(calls).toContainEqual({ command: 'delete_token', args: { kind: 'githubToken' } });
 });
 
 test('a failed delete says why and keeps the token marked saved', async () => {
   answer({
-    saved_tokens: () => ({ aiKey: true, githubToken: false }),
+    saved_tokens: () => ({ aiKey: false, githubToken: true }),
     delete_token: refuse('the OS keychain failed: locked'),
   });
   render(<Tokens />);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Delete AI key' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete GitHub token' }));
 
   expect(await screen.findByRole('alert')).toHaveTextContent('locked');
-  expect(screen.getByRole('button', { name: 'Delete AI key' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Delete GitHub token' })).toBeEnabled();
 });
 
 test('a keychain that cannot be read can be tried again', async () => {
   let reads = 0;
   answer({
     saved_tokens: () =>
-      reads++ === 0 ? Promise.reject('locked') : { aiKey: true, githubToken: true },
+      reads++ === 0 ? Promise.reject('locked') : { aiKey: false, githubToken: true },
   });
   render(<Tokens />);
   expect(screen.getByText('Reading the keychain…')).toBeInTheDocument();
 
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
 
-  await waitFor(() => expect(screen.getByLabelText('AI key')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByLabelText('GitHub token')).toBeInTheDocument());
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });

@@ -11,6 +11,7 @@ export interface Review {
   number: number;
   title: string;
   headSha: string;
+  createdAt: string;
   status: ReviewStatus;
   reason: string | null;
   summary: string;
@@ -19,6 +20,10 @@ export interface Review {
   relatedSkipped: string[];
   checksApplied: string[];
   notes: string[];
+}
+
+export interface ListedReview extends Review {
+  repository: string;
 }
 
 export interface Finding {
@@ -57,7 +62,8 @@ export const postReview = (reviewId: string) => invoke<Review>('post_review', { 
 
 const FINDINGS_PER_CALL = 100;
 
-export const listReviews = (page: number) => invoke<Page<Review>>('list_reviews', { page });
+export const listReviews = (page: number, status: ReviewStatus | null = null) =>
+  invoke<Page<ListedReview>>('list_reviews', status === null ? { page } : { page, status });
 
 export async function allFindings(reviewId: string) {
   const findings: Finding[] = [];
@@ -73,3 +79,18 @@ export async function allFindings(reviewId: string) {
     }
   }
 }
+
+export interface ReviewStep {
+  id: string;
+  position: number;
+  tool: string;
+  target: string;
+  outcome: string;
+}
+
+export interface StepPage extends Page<ReviewStep> {
+  truncated: boolean;
+}
+
+export const listReviewSteps = (reviewId: string, page: number) =>
+  invoke<StepPage>('list_review_steps', { reviewId, page });

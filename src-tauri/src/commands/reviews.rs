@@ -3,17 +3,24 @@ use std::sync::Arc;
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
 use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::secret_store::SecretStore;
+use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_core::usecase::post_review::PostReview;
-use pr_reviewer_core::usecase::reviews::{EditComment, ListFindings, ListReviews, RemoveComment};
+use pr_reviewer_core::usecase::reviews::{
+    EditComment, ListFindings, ListReviewSteps, ListReviews, RemoveComment,
+};
 use tauri::State;
 use uuid::Uuid;
 
-use super::response::{FindingResponse, PageResponse, ReviewResponse};
+use super::response::{
+    FindingResponse, ListedReviewResponse, PageResponse, ReviewResponse, StatusResponse,
+    StepPageResponse,
+};
 
 pub struct ReviewFlows {
     list_reviews: ListReviews,
     list_findings: ListFindings,
+    list_review_steps: ListReviewSteps,
     edit_comment: EditComment,
     remove_comment: RemoveComment,
     post_review: PostReview,
@@ -25,6 +32,7 @@ impl ReviewFlows {
         secrets: Arc<dyn SecretStore>,
         transactor: Arc<dyn Transactor>,
         store: Arc<dyn Store>,
+        steps: Arc<dyn StepLog>,
     ) -> Self {
         Self {
             list_reviews: ListReviews {
@@ -34,6 +42,11 @@ impl ReviewFlows {
             list_findings: ListFindings {
                 transactor: transactor.clone(),
                 store: store.clone(),
+            },
+            list_review_steps: ListReviewSteps {
+                transactor: transactor.clone(),
+                store: store.clone(),
+                steps,
             },
             edit_comment: EditComment {
                 transactor: transactor.clone(),
@@ -68,10 +81,11 @@ pub async fn list_reviews(
     flows: State<'_, ReviewFlows>,
     page: u32,
     per_page: Option<u32>,
-) -> Reply<PageResponse<ReviewResponse>> {
+    status: Option<StatusResponse>,
+) -> Reply<PageResponse<ListedReviewResponse>> {
     let reviews = flows
         .list_reviews
-        .run(request(page, per_page))
+        .run(status.map(Into::into), request(page, per_page))
         .await
         .map_err(reason)?;
     Ok(reviews.into())
@@ -90,6 +104,21 @@ pub async fn list_findings(
         .await
         .map_err(reason)?;
     Ok(findings.into())
+}
+
+#[tauri::command]
+pub async fn list_review_steps(
+    flows: State<'_, ReviewFlows>,
+    review_id: Uuid,
+    page: u32,
+    per_page: Option<u32>,
+) -> Reply<StepPageResponse> {
+    let steps = flows
+        .list_review_steps
+        .run(review_id, request(page, per_page))
+        .await
+        .map_err(reason)?;
+    Ok(steps.into())
 }
 
 #[tauri::command]

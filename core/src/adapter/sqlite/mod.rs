@@ -3,6 +3,7 @@ pub mod lessons;
 mod repositories;
 mod reviews;
 mod settings;
+mod steps;
 
 use std::any::Any;
 use std::path::Path;

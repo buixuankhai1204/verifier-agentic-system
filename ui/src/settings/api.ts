@@ -2,12 +2,24 @@ import { invoke } from '@tauri-apps/api/core';
 
 export type TokenKind = 'aiKey' | 'githubToken';
 
+export type ProviderId = 'anthropic' | 'openai' | 'gemini';
+
+export interface AiProvider {
+  id: ProviderId;
+  name: string;
+  defaultModel: string;
+  suggestedModels: string[];
+  keySaved: boolean;
+}
+
 export interface SavedTokens {
   aiKey: boolean;
+  aiKeys?: Record<ProviderId, boolean>;
   githubToken: boolean;
 }
 
 export interface Preferences {
+  provider?: ProviderId;
   model: string;
   tokenBudget: number;
   dailyReviewLimit: number;
@@ -30,10 +42,13 @@ export interface Page<T> {
 
 export const savedTokens = () => invoke<SavedTokens>('saved_tokens');
 
-export const saveToken = (kind: TokenKind, token: string) =>
-  invoke<void>('save_token', { kind, token });
+export const aiProviders = () => invoke<AiProvider[]>('ai_providers');
 
-export const deleteToken = (kind: TokenKind) => invoke<void>('delete_token', { kind });
+export const saveToken = (kind: TokenKind, token: string, provider?: ProviderId) =>
+  invoke<void>('save_token', { kind, token, provider });
+
+export const deleteToken = (kind: TokenKind, provider?: ProviderId) =>
+  invoke<void>('delete_token', { kind, provider });
 
 export const preferences = () => invoke<Preferences>('preferences');
 

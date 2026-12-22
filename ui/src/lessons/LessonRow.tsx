@@ -1,5 +1,9 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
-import { failed, Status, type Outcome } from '../settings/Status';
+import { Button } from '../ui/Button';
+import { Card } from '../ui/Card';
+import { Chip } from '../ui/Chip';
+import { Field } from '../ui/Field';
+import { failed, Status, type Outcome } from '../ui/Status';
 import {
   acceptLesson,
   deleteLesson,
@@ -67,111 +71,113 @@ export function LessonRow({
 
   return (
     <li aria-label={lesson.text}>
-      <p ref={text} tabIndex={-1} className="lesson-text">
-        {lesson.text}
-      </p>
-      <p className="muted">{lesson.path ? `Applies to ${lesson.path}` : 'Applies to every file'}</p>
-      <ul className="evidence" aria-label="Evidence">
-        {lesson.evidence.map((evidence, index) => (
-          <li key={index}>
-            <p className="muted">
-              {sources[evidence.source]}
-              {evidence.author ? ` by ${evidence.author}` : null}, {evidence.reference}
-            </p>
-            <blockquote>{evidence.excerpt}</blockquote>
-          </li>
-        ))}
-      </ul>
-      {mode === 'view' ? (
-        <div className="actions">
-          {lesson.status === 'accepted' ? null : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void act(
-                  () => acceptLesson(lesson.id),
-                  () => changed('Lesson accepted.', true),
-                )
-              }
-            >
-              Accept
-            </button>
-          )}
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            autoFocus={returnTo === 'edit'}
-            onClick={() => open('edit')}
-          >
-            Edit
-          </button>
-          {lesson.status === 'retired' ? null : (
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() =>
-                void act(
-                  () => retireLesson(lesson.id),
-                  () => changed('Lesson retired.', true),
-                )
-              }
-            >
-              Retire
-            </button>
-          )}
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            autoFocus={returnTo === 'delete'}
-            onClick={() => open('delete')}
-          >
-            Delete
-          </button>
-        </div>
-      ) : null}
-      {mode === 'edit' ? (
-        <EditLesson
-          lesson={lesson}
-          busy={busy}
-          cancel={close}
-          save={(edited, path) =>
-            void act(
-              () => editLesson(lesson.id, edited, path),
-              () => {
-                close();
-                changed('Lesson saved.', false);
-              },
-            )
-          }
-        />
-      ) : null}
-      {mode === 'delete' ? (
-        <div role="group" aria-label="Confirm deletion" className="confirm">
-          <p>Delete this lesson? This cannot be undone.</p>
+      <Card>
+        <Chip tone={lesson.status === 'accepted' ? 'success' : 'neutral'}>
+          {lesson.status.charAt(0).toUpperCase() + lesson.status.slice(1)}
+        </Chip>
+        <p ref={text} tabIndex={-1} className="lesson-text">
+          {lesson.text}
+        </p>
+        <p className="muted">
+          {lesson.path ? `Applies to ${lesson.path}` : 'Applies to every file'}
+        </p>
+        <ul className="evidence" aria-label="Evidence">
+          {lesson.evidence.map((evidence, index) => (
+            <li key={index}>
+              <p className="muted">
+                {sources[evidence.source]}
+                {evidence.author ? ` by ${evidence.author}` : null}, {evidence.reference}
+              </p>
+              <blockquote>{evidence.excerpt}</blockquote>
+            </li>
+          ))}
+        </ul>
+        {mode === 'view' ? (
           <div className="actions">
-            <button
-              type="button"
+            {lesson.status === 'accepted' ? null : (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    () => acceptLesson(lesson.id),
+                    () => changed('Lesson accepted.', true),
+                  )
+                }
+              >
+                Accept
+              </Button>
+            )}
+            <Button
+              variant="secondary"
               disabled={busy}
-              onClick={() =>
-                void act(
-                  () => deleteLesson(lesson.id),
-                  () => changed('Lesson deleted.', true),
-                )
-              }
+              autoFocus={returnTo === 'edit'}
+              onClick={() => open('edit')}
             >
-              Delete lesson
-            </button>
-            <button type="button" className="secondary" disabled={busy} autoFocus onClick={close}>
-              Keep lesson
-            </button>
+              Edit
+            </Button>
+            {lesson.status === 'retired' ? null : (
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    () => retireLesson(lesson.id),
+                    () => changed('Lesson retired.', true),
+                  )
+                }
+              >
+                Retire
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              disabled={busy}
+              autoFocus={returnTo === 'delete'}
+              onClick={() => open('delete')}
+            >
+              Delete
+            </Button>
           </div>
-        </div>
-      ) : null}
-      <Status outcome={outcome} />
+        ) : null}
+        {mode === 'edit' ? (
+          <EditLesson
+            lesson={lesson}
+            busy={busy}
+            cancel={close}
+            save={(edited, path) =>
+              void act(
+                () => editLesson(lesson.id, edited, path),
+                () => {
+                  close();
+                  changed('Lesson saved.', false);
+                },
+              )
+            }
+          />
+        ) : null}
+        {mode === 'delete' ? (
+          <div role="group" aria-label="Confirm deletion" className="confirm">
+            <p>Delete this lesson? This cannot be undone.</p>
+            <div className="actions">
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    () => deleteLesson(lesson.id),
+                    () => changed('Lesson deleted.', true),
+                  )
+                }
+              >
+                Delete lesson
+              </Button>
+              <Button variant="secondary" disabled={busy} autoFocus onClick={close}>
+                Keep lesson
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        <Status outcome={outcome} />
+      </Card>
     </li>
   );
 }
@@ -208,23 +214,21 @@ function EditLesson({
           onChange={(event) => setText(event.target.value)}
         />
       </label>
-      <label>
-        Only for paths (optional, for example core/**)
-        <input
-          readOnly={busy}
-          autoCapitalize="off"
-          spellCheck={false}
-          value={path}
-          onChange={(event) => setPath(event.target.value)}
-        />
-      </label>
+      <Field
+        label="Only for paths (optional, for example core/**)"
+        readOnly={busy}
+        autoCapitalize="off"
+        spellCheck={false}
+        value={path}
+        onChange={(event) => setPath(event.target.value)}
+      />
       <div className="actions">
-        <button type="submit" disabled={busy}>
+        <Button type="submit" disabled={busy}>
           Save lesson
-        </button>
-        <button type="button" className="secondary" disabled={busy} onClick={cancel}>
+        </Button>
+        <Button variant="secondary" disabled={busy} onClick={cancel}>
           Cancel
-        </button>
+        </Button>
       </div>
     </form>
   );

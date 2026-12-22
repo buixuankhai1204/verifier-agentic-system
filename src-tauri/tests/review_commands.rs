@@ -9,7 +9,9 @@ use pr_reviewer_core::domain::finding::{
 };
 use pr_reviewer_core::domain::repository::Repository;
 use pr_reviewer_core::domain::review::{Coverage, DraftContent, NewReview, Review, TokenUsage};
+use pr_reviewer_core::domain::review_step::NewStep;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
+use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_lib::{ReviewFlows, handler};
 use secrecy::SecretString;
@@ -32,6 +34,7 @@ struct Shell {
     review: Uuid,
     line: Uuid,
     rejected: Uuid,
+    store: Arc<SqliteStore>,
     _data: TempDir,
 }
 
@@ -115,7 +118,8 @@ impl Shell {
             Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
             secrets,
             store.clone(),
-            store,
+            store.clone(),
+            store.clone(),
         ));
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
@@ -125,6 +129,7 @@ impl Shell {
             review: new.id,
             line: findings[0].id,
             rejected: findings[1].id,
+            store,
             _data: data,
         }
     }
@@ -202,6 +207,8 @@ async fn a_draft_is_read_and_changed_without_reaching_github_until_it_is_posted(
     assert_eq!(reviews["total"], json!(1));
     assert_eq!(reviews["perPage"], json!(5));
     assert_eq!(reviews["items"][0]["status"], json!("draft"));
+    assert_eq!(reviews["items"][0]["repository"], json!("acme/web"));
+    assert!(reviews["items"][0]["createdAt"].is_string());
     assert_eq!(reviews["items"][0]["filesRead"], json!(["src/a.rs"]));
     assert_eq!(findings["total"], json!(2));
     assert_eq!(findings["items"][0]["id"], json!(shell.rejected));
@@ -248,4 +255,85 @@ async fn a_removed_comment_is_gone_from_the_list() {
 
     assert_eq!(findings["total"], json!(1));
     assert_eq!(requests_to(&github).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steps_are_listed_in_order_by_page_and_say_when_the_cap_cut_them() {
+    let github = github().await;
+    let shell = Shell::with_draft(&github).await;
+    let mut tx = shell.store.begin().await.unwrap();
+    for number in 0..502 {
+        shell
+            .store
+            .insert_step(
+                &mut *tx,
+                &NewStep {
+                    id: Uuid::new_v4(),
+                    review_id: shell.review,
+                    tool: "read_file".to_owned(),
+                    target: format!("src/{number}.rs"),
+                    outcome: "ok".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let steps = shell
+        .call(
+            "list_review_steps",
+            json!({"reviewId": shell.review, "page": 3, "perPage": 2}),
+        )
+        .unwrap();
+
+    assert_eq!(steps["total"], json!(500));
+    assert_eq!(steps["truncated"], json!(true));
+    assert_eq!(steps["page"], json!(3));
+    assert_eq!(steps["perPage"], json!(2));
+    assert_eq!(steps["items"].as_array().unwrap().len(), 2);
+    assert_eq!(steps["items"][0]["position"], json!(5));
+    assert_eq!(steps["items"][0]["target"], json!("src/4.rs"));
+    assert_eq!(steps["items"][1]["outcome"], json!("ok"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_with_no_steps_is_an_empty_untruncated_page_and_an_unknown_review_is_refused() {
+    let github = github().await;
+    let shell = Shell::with_draft(&github).await;
+
+    let steps = shell
+        .call(
+            "list_review_steps",
+            json!({"reviewId": shell.review, "page": 1}),
+        )
+        .unwrap();
+
+    assert_eq!(steps["total"], json!(0));
+    assert_eq!(steps["truncated"], json!(false));
+    assert_eq!(steps["items"], json!([]));
+    assert_eq!(
+        shell.call(
+            "list_review_steps",
+            json!({"reviewId": Uuid::new_v4(), "page": 1})
+        ),
+        Err(json!("there is no such review"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_review_list_can_be_filtered_by_status() {
+    let github = github().await;
+    let shell = Shell::with_draft(&github).await;
+
+    let drafts = shell
+        .call("list_reviews", json!({"page": 1, "status": "draft"}))
+        .unwrap();
+    let posted = shell
+        .call("list_reviews", json!({"page": 1, "status": "posted"}))
+        .unwrap();
+
+    assert_eq!(drafts["total"], json!(1));
+    assert_eq!(posted["total"], json!(0));
+    assert_eq!(posted["items"], json!([]));
 }

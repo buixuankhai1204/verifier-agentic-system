@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { capture, inTurn, mockIpc, rejects, type IpcResponses } from './support/evidence';
+import { capture, inTurn, mockIpc, pending, rejects, type IpcResponses } from './support/evidence';
 import { lesson, lessonPage, watchedRepository } from './support/lessons';
 import { emptySettings } from './support/settings';
 
@@ -10,6 +10,10 @@ async function open(page: Page, responses: IpcResponses) {
     ...responses,
   });
   await page.goto('/');
+  await page
+    .getByRole('navigation', { name: 'Views' })
+    .getByRole('button', { name: 'Lessons' })
+    .click();
   await page.getByRole('button', { name: 'Show lessons' }).click();
 }
 
@@ -100,3 +104,71 @@ test('lessons do not scroll sideways at 375 px', async ({ page }) => {
 
   expect(overflow).toBe(0);
 });
+
+test('lessons being read show the placeholder', async ({ page }) => {
+  await open(page, { list_lessons: pending });
+
+  await expect(page.getByText('Loading lessons…')).toBeVisible();
+  await shot(page, 'lessons-loading');
+});
+
+test('lessons that cannot be read show the reason and Try again', async ({ page }) => {
+  await open(page, { list_lessons: inTurn(rejects('the database is locked'), lessonPage()) });
+
+  await expect(page.getByRole('alert')).toHaveText('the database is locked');
+  await shot(page, 'lessons-error');
+
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText('No proposed lesson.')).toBeVisible();
+});
+
+test.describe('dark scheme', () => {
+  test.use({ colorScheme: 'dark' });
+
+  test('a lesson list holds in dark', async ({ page }) => {
+    await open(page, { list_lessons: lessonPage(lesson('proposed')) });
+
+    await expect(page.getByText('We return early here')).toBeVisible();
+    await shot(page, 'lessons-list-dark');
+  });
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test.describe(`${scheme} at 900 px`, () => {
+    test.use({ colorScheme: scheme, viewport: { width: 900, height: 700 } });
+
+    test(`lessons do not scroll sideways and show focus (${scheme})`, async ({ page }) => {
+      await open(page, {
+        list_lessons: lessonPage({ ...lesson('proposed'), text: 'x'.repeat(200) }),
+      });
+      await expect(page.getByText('We return early here')).toBeVisible();
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBe(0);
+
+      const accept = page.getByRole('button', { name: 'Accept', exact: true });
+      await accept.focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(accept).toBeFocused();
+      const outline = await accept.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { width: style.outlineWidth, style: style.outlineStyle, color: style.outlineColor };
+      });
+      expect(outline.style).not.toBe('none');
+      expect(outline.width).toBe('3px');
+      expect(outline.color).toBe(
+        await page.evaluate(() => {
+          const probe = document.createElement('span');
+          probe.style.color = 'var(--color-focus)';
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        }),
+      );
+    });
+  });
+}

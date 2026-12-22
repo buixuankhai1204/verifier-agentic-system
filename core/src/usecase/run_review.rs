@@ -10,21 +10,23 @@ use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::finding::{Finding, Placement, Verdict};
 use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::{
     Coverage, DraftContent, IllegalTransition, Review, ReviewStatus, TokenUsage,
 };
-use crate::platform::port::ai_provider::AiProvider;
+use crate::platform::port::ai_providers::AiProviders;
 use crate::platform::port::code_host::{ChangedFile, CodeHost, RepoName};
 use crate::platform::port::code_reader::{CodeReader, CommitId, RemoteRepository};
 use crate::platform::port::lesson_store::LessonStore;
 use crate::platform::port::secret_store::{SecretKind, SecretStore};
+use crate::platform::port::step_log::StepLog;
 use crate::platform::port::store::{Store, StoreError, Transactor};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, RunReport};
 use crate::usecase::backoff::{Retryable, with_backoff};
 use crate::usecase::gather_context::{ContextRequest, GatherContext, ReviewContext};
 use crate::usecase::review_passes::{
-    PassOutcome, PassRequest, Remark, ReviewPassError, ReviewPasses,
+    PassOutcome, PassRequest, Remark, ReviewPassError, ReviewPasses, StepRecorder,
 };
 
 const MAX_TURNS: u32 = 30;
@@ -74,13 +76,22 @@ impl<E: Retryable> From<E> for Failure {
     }
 }
 
-fn pass_failure(error: ReviewPassError) -> Failure {
+fn pass_failure(error: ReviewPassError, kind: ProviderKind) -> Failure {
+    let named = |error: &ReviewPassError| match error {
+        ReviewPassError::Agent(
+            AgentLoopError::Provider(_)
+            | AgentLoopError::Refused(_)
+            | AgentLoopError::CutOff
+            | AgentLoopError::UnexpectedStop(_),
+        ) => format!("{}: {error}", kind.display_name()),
+        _ => error.to_string(),
+    };
     match &error {
-        ReviewPassError::Mirror(_) => Failure::Transient(error.to_string()),
+        ReviewPassError::Mirror(_) => Failure::Transient(named(&error)),
         ReviewPassError::Agent(AgentLoopError::Provider(provider)) if provider.is_transient() => {
-            Failure::Transient(error.to_string())
+            Failure::Transient(named(&error))
         }
-        _ => Failure::Permanent(error.to_string()),
+        _ => Failure::Permanent(named(&error)),
     }
 }
 
@@ -105,7 +116,8 @@ pub struct RunReview {
     pub secrets: Arc<dyn SecretStore>,
     pub host: Arc<dyn CodeHost>,
     pub reader: Arc<dyn CodeReader>,
-    pub provider: Arc<dyn AiProvider>,
+    pub providers: Arc<dyn AiProviders>,
+    pub steps: Arc<dyn StepLog>,
 }
 
 impl RunReview {
@@ -150,6 +162,7 @@ impl RunReview {
             .await?
             .ok_or(RunReviewError::UnknownRepository)?;
         let settings = self.store.settings(&mut *tx).await?;
+        self.steps.delete_steps(&mut *tx, review_id).await?;
         tx.commit().await?;
         Ok(Job {
             review,
@@ -164,7 +177,8 @@ impl RunReview {
         budget: &mut TokenBudget,
         report: &mut RunReport,
     ) -> Result<Examined, Failure> {
-        let ai_key = self.saved(SecretKind::AiKey, "AI key").await?;
+        let kind = job.settings.provider;
+        let ai_key = self.ai_key(kind).await?;
         let token = self.saved(SecretKind::GithubToken, "GitHub token").await?;
         let examining = self.examine(job, &ai_key, &token, budget, report);
         tokio::time::timeout(TIME_LIMIT, examining)
@@ -175,6 +189,17 @@ impl RunReview {
                 ))
             })
             .map_err(|failure| failure.hiding(&[&ai_key, &token]))
+    }
+
+    async fn ai_key(&self, kind: ProviderKind) -> Result<SecretString, Failure> {
+        let name = kind.display_name();
+        self.secrets
+            .read(SecretKind::AiKey(kind))
+            .await
+            .map_err(|error| {
+                Failure::Permanent(format!("the {name} key could not be read: {error}"))
+            })?
+            .ok_or_else(|| Failure::Permanent(format!("no {name} key is saved")))
     }
 
     async fn saved(&self, kind: SecretKind, name: &str) -> Result<SecretString, Failure> {
@@ -262,13 +287,18 @@ impl RunReview {
             lessons: lessons.texts,
         };
         let passes = ReviewPasses::new(
-            AgentLoop::new(Arc::clone(&self.provider), MAX_TURNS),
+            AgentLoop::new(self.providers.for_kind(job.settings.provider), MAX_TURNS),
             Arc::clone(&self.reader),
-        );
+        )
+        .recording(StepRecorder {
+            review_id: job.review.state().id,
+            transactor: Arc::clone(&self.transactor),
+            log: Arc::clone(&self.steps),
+        });
         let outcome = passes
             .run(ai_key, &request, budget, report)
             .await
-            .map_err(pass_failure)?;
+            .map_err(|error| pass_failure(error, job.settings.provider))?;
         Ok(Examined {
             files: request.files,
             listed: pull.changed_files,
@@ -488,9 +518,10 @@ mod tests {
     use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
+    use crate::domain::review_step::{NewStep, StepInsert};
     use crate::platform::port::ai_provider::{
-        AiError, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
-        ToolCall,
+        AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure,
+        StopReason, ToolCall,
     };
     use crate::platform::port::code_host::{
         CodeHostError, IssueComment, MockCodeHost, PullRequest, PullReview, ReviewComment,
@@ -500,6 +531,7 @@ mod tests {
     };
     use crate::platform::port::lesson_store::MockLessonStore;
     use crate::platform::port::secret_store::{MockSecretStore, SecretError};
+    use crate::platform::port::step_log::MockStepLog;
     use crate::platform::port::store::{MockStore, Transaction, Tx};
     use crate::usecase::backoff::{CALL_TRIES, FIRST_BACKOFF, LONGEST_BACKOFF};
     use crate::usecase::prompts::review as prompts;
@@ -593,6 +625,7 @@ mod tests {
         Answers,
         Fails(fn() -> AiError),
         Refuses,
+        Cuts,
         Babbles,
         Hangs,
         FallsBack,
@@ -600,6 +633,8 @@ mod tests {
     }
 
     struct FakeProvider {
+        kind: ProviderKind,
+        served: Arc<Mutex<Vec<ProviderKind>>>,
         open: Open,
         model: Model,
         asked: Arc<Mutex<Vec<String>>>,
@@ -657,6 +692,7 @@ mod tests {
             history: &[Message],
         ) -> Result<Reply, ReplyFailure> {
             self.open.none();
+            self.served.lock().unwrap().push(self.kind);
             let usage = Usage {
                 input_tokens: 5,
                 output_tokens: 2,
@@ -698,6 +734,7 @@ mod tests {
                     });
                 }
                 Model::Refuses => stop = StopReason::Refusal(None),
+                Model::Cuts => stop = StopReason::CutOff,
                 Model::Babbles => text = "not json".to_owned(),
                 Model::Hangs => tokio::time::sleep(TIME_LIMIT * 2).await,
             }
@@ -709,6 +746,29 @@ mod tests {
                 usage,
                 model: "model-served".to_owned(),
                 fell_back: matches!(self.model, Model::FallsBack),
+            })
+        }
+    }
+
+    struct Registry {
+        open: Open,
+        model: Model,
+        asked: Arc<Mutex<Vec<String>>>,
+        systems: Arc<Mutex<Vec<String>>>,
+        served: Arc<Mutex<Vec<ProviderKind>>>,
+        requested: Arc<Mutex<Vec<ProviderKind>>>,
+    }
+
+    impl AiProviders for Registry {
+        fn for_kind(&self, kind: ProviderKind) -> Arc<dyn AiProvider> {
+            self.requested.lock().unwrap().push(kind);
+            Arc::new(FakeProvider {
+                kind,
+                served: Arc::clone(&self.served),
+                open: self.open.clone(),
+                model: self.model,
+                asked: Arc::clone(&self.asked),
+                systems: Arc::clone(&self.systems),
             })
         }
     }
@@ -733,6 +793,8 @@ mod tests {
         earlier_tokens: u64,
         mirror_hangs: bool,
         key: Result<Option<&'static str>, ()>,
+        provider: ProviderKind,
+        provider_afterwards: ProviderKind,
         host_fault: Fault<CodeHostError>,
         fetch_fault: Fault<CodeReaderError>,
         lessons: Vec<(LessonStatus, String)>,
@@ -751,6 +813,8 @@ mod tests {
                 earlier_tokens: 0,
                 mirror_hangs: false,
                 key: Ok(Some(AI_KEY)),
+                provider: ProviderKind::Anthropic,
+                provider_afterwards: ProviderKind::Anthropic,
                 host_fault: None,
                 fetch_fault: None,
                 lessons: Vec::new(),
@@ -767,6 +831,11 @@ mod tests {
         fetches: usize,
         asked: Vec<String>,
         systems: Vec<String>,
+        served: Vec<ProviderKind>,
+        requested: Vec<ProviderKind>,
+        key_reads: Vec<SecretKind>,
+        cleared: Vec<Uuid>,
+        recorded: Vec<NewStep>,
     }
 
     impl Ran {
@@ -942,8 +1011,12 @@ mod tests {
             .expect_repository()
             .returning(move |_, _| Ok(Some(repository.clone())));
         let budget = world.budget;
+        let (first, afterwards) = (world.provider, world.provider_afterwards);
+        let settings_reads = AtomicUsize::new(0);
         store.expect_settings().returning(move |_| {
+            let read = settings_reads.fetch_add(1, Ordering::SeqCst);
             Ok(Settings {
+                provider: if read == 0 { first } else { afterwards },
                 model: "model-asked".to_owned(),
                 token_budget: budget,
                 daily_review_limit: 20,
@@ -961,9 +1034,14 @@ mod tests {
         });
         let mut secrets = MockSecretStore::new();
         let key = world.key;
+        let key_reads = Arc::new(Mutex::new(Vec::new()));
+        let reading = Arc::clone(&key_reads);
         secrets.expect_read().returning(move |kind| {
+            reading.lock().unwrap().push(kind);
             let value = match kind {
-                SecretKind::AiKey => key.map_err(|()| SecretError::Failed("locked".to_owned()))?,
+                SecretKind::AiKey(_) => {
+                    key.map_err(|()| SecretError::Failed("locked".to_owned()))?
+                }
                 SecretKind::GithubToken => Some("host-token-value"),
             };
             Ok(value.map(SecretString::from))
@@ -1002,7 +1080,26 @@ mod tests {
                 })
             });
         let systems = Arc::new(Mutex::new(Vec::new()));
+        let served = Arc::new(Mutex::new(Vec::new()));
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let cleared = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mut steps = MockStepLog::new();
+        let cleared_log = Arc::clone(&cleared);
+        steps.expect_delete_steps().returning(move |_, review| {
+            cleared_log.lock().unwrap().push(review);
+            Ok(())
+        });
+        let recorded_log = Arc::clone(&recorded);
+        steps.expect_insert_step().returning(move |_, step| {
+            let mut kept = recorded_log.lock().unwrap();
+            kept.push(step.clone());
+            Ok(StepInsert::Stored {
+                position: kept.len() as u32,
+            })
+        });
         let use_case = RunReview {
+            steps: Arc::new(steps),
             transactor: Arc::new(open.clone()),
             store: Arc::new(store),
             lessons: Arc::new(lessons),
@@ -1013,11 +1110,13 @@ mod tests {
             } else {
                 Arc::new(reader(&world, &open, &fetches))
             },
-            provider: Arc::new(FakeProvider {
+            providers: Arc::new(Registry {
                 open: open.clone(),
                 model: world.model,
                 asked: Arc::clone(&asked),
                 systems: Arc::clone(&systems),
+                served: Arc::clone(&served),
+                requested: Arc::clone(&requested),
             }),
         };
         let result = use_case.run(id).await;
@@ -1030,6 +1129,11 @@ mod tests {
             fetches: fetches.load(Ordering::SeqCst),
             asked: asked.lock().unwrap().clone(),
             systems: systems.lock().unwrap().clone(),
+            served: served.lock().unwrap().clone(),
+            requested: requested.lock().unwrap().clone(),
+            key_reads: key_reads.lock().unwrap().clone(),
+            cleared: cleared.lock().unwrap().clone(),
+            recorded: recorded.lock().unwrap().clone(),
         }
     }
 
@@ -1230,7 +1334,7 @@ mod tests {
                     key: Ok(None),
                     ..World::default()
                 },
-                "no AI key",
+                "no Anthropic key",
                 false,
             ),
             (
@@ -1289,6 +1393,31 @@ mod tests {
         assert!(state.reason.as_deref().unwrap().contains("no route"));
         assert!(state.usage.output_tokens > 0);
         assert!(ran.findings.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_deletes_the_steps_of_earlier_attempts_and_records_the_tool_call_it_makes() {
+        let ran = run(World {
+            model: Model::Reads,
+            ..World::default()
+        })
+        .await;
+
+        let id = ran.review().state().id;
+        assert_eq!(ran.cleared, [id]);
+        assert_eq!(ran.recorded.len(), 1);
+        assert_eq!(ran.recorded[0].review_id, id);
+        assert_eq!(ran.recorded[0].tool, "read_file");
+        assert_eq!(ran.recorded[0].target, LOST_PATH);
+        assert_eq!(ran.recorded[0].outcome, "error");
+    }
+
+    #[tokio::test]
+    async fn a_run_without_tool_calls_still_clears_old_steps_and_records_none() {
+        let ran = run(World::default()).await;
+
+        assert_eq!(ran.cleared, [ran.review().state().id]);
+        assert!(ran.recorded.is_empty());
     }
 
     #[test]
@@ -1391,5 +1520,111 @@ mod tests {
             Err(RunReviewError::NotRunning(_))
         ));
         assert!(taken_back.saved.is_empty() && taken_back.findings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_call_of_a_run_goes_to_the_provider_chosen_when_it_was_loaded() {
+        let ran = run(World {
+            provider: ProviderKind::Gemini,
+            provider_afterwards: ProviderKind::OpenAi,
+            ..World::default()
+        })
+        .await;
+
+        assert_eq!(ran.review().state().status, ReviewStatus::Draft);
+        assert!(!ran.served.is_empty());
+        assert!(ran.served.iter().all(|kind| *kind == ProviderKind::Gemini));
+        assert!(
+            ran.requested
+                .iter()
+                .all(|kind| *kind == ProviderKind::Gemini)
+        );
+        assert!(
+            ran.key_reads
+                .contains(&SecretKind::AiKey(ProviderKind::Gemini))
+        );
+        assert!(
+            !ran.key_reads
+                .contains(&SecretKind::AiKey(ProviderKind::OpenAi))
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_key_for_the_chosen_provider_the_review_fails_naming_it_and_calls_no_provider()
+     {
+        for kind in ProviderKind::ALL {
+            let ran = run(World {
+                provider: kind,
+                provider_afterwards: kind,
+                key: Ok(None),
+                ..World::default()
+            })
+            .await;
+
+            let state = ran.review().state();
+            assert_eq!(state.status, ReviewStatus::Failed);
+            let reason = state.reason.as_deref().unwrap();
+            assert!(reason.contains(kind.display_name()), "{reason}");
+            assert!(ran.requested.is_empty() && ran.served.is_empty());
+            assert_eq!(ran.host_calls, 0);
+            assert_eq!(ran.key_reads, [SecretKind::AiKey(kind)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_keychain_fails_the_review_naming_the_chosen_provider() {
+        let ran = run(World {
+            provider: ProviderKind::OpenAi,
+            provider_afterwards: ProviderKind::OpenAi,
+            key: Err(()),
+            ..World::default()
+        })
+        .await;
+
+        let reason = ran.review().state().reason.clone().unwrap();
+        assert!(reason.contains("OpenAI"), "{reason}");
+        assert!(ran.requested.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_fails_refuses_or_is_cut_off_is_named_in_the_stored_reason() {
+        let models = [
+            Model::Fails(|| AiError::Rejected),
+            Model::Fails(|| AiError::Unavailable("overloaded".to_owned())),
+            Model::Refuses,
+            Model::Cuts,
+        ];
+        for kind in ProviderKind::ALL {
+            for model in models {
+                let ran = run(World {
+                    model,
+                    provider: kind,
+                    provider_afterwards: kind,
+                    earlier_attempts: 2,
+                    ..World::default()
+                })
+                .await;
+
+                let state = ran.review().state();
+                assert_eq!(state.status, ReviewStatus::Failed);
+                let reason = state.reason.as_deref().unwrap();
+                assert!(reason.starts_with(kind.display_name()), "{reason}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_key_of_the_chosen_provider_is_hidden_when_a_provider_error_echoes_it() {
+        let ran = run(World {
+            model: Model::Fails(|| AiError::InvalidRequest(format!("bad key {AI_KEY}"))),
+            provider: ProviderKind::Gemini,
+            provider_afterwards: ProviderKind::Gemini,
+            ..World::default()
+        })
+        .await;
+
+        let reason = ran.review().state().reason.clone().unwrap();
+        assert!(!reason.contains(AI_KEY), "{reason}");
+        assert!(reason.contains("Google Gemini"), "{reason}");
     }
 }

@@ -2,6 +2,8 @@ use chrono::{DateTime, Utc};
 use globset::Glob;
 use uuid::Uuid;
 
+use super::provider::ProviderKind;
+
 pub const DEFAULT_BRANCH_PATTERN: &str = "task/*";
 
 const OWNER_LENGTH: usize = 39;
@@ -17,6 +19,8 @@ pub enum InvalidInput {
     Name,
     #[error("the branch pattern is not a branch glob such as task/*")]
     BranchPattern,
+    #[error("the provider is not one of the supported AI providers")]
+    Provider,
     #[error("the model must be a model name without spaces")]
     Model,
     #[error("the token budget must be at least 1")]
@@ -80,6 +84,7 @@ fn is_github_name(text: &str, longest: usize, punctuation: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    pub provider: ProviderKind,
     pub model: String,
     pub token_budget: u64,
     pub daily_review_limit: u32,
@@ -105,6 +110,7 @@ impl Settings {
             return Err(InvalidInput::DailyReviewLimit);
         }
         Ok(Self {
+            provider: ProviderKind::default(),
             model: model.to_owned(),
             token_budget,
             daily_review_limit,
@@ -112,10 +118,18 @@ impl Settings {
     }
 }
 
+impl Settings {
+    pub fn with_provider(mut self, provider: ProviderKind) -> Self {
+        self.provider = provider;
+        self
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            model: "claude-sonnet-5-5".to_owned(),
+            provider: ProviderKind::default(),
+            model: ProviderKind::default().default_model().to_owned(),
             token_budget: 1_500_000,
             daily_review_limit: 20,
         }

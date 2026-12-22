@@ -4,8 +4,10 @@ use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 use crate::domain::pagination::{Page, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{InvalidInput, Repository, Settings};
-use crate::platform::port::ai_provider::{AiProvider, KeyCheck};
+use crate::platform::port::ai_provider::KeyCheck;
+use crate::platform::port::ai_providers::AiProviders;
 use crate::platform::port::code_host::{CodeHost, TokenCheck};
 use crate::platform::port::secret_store::{SecretError, SecretKind, SecretStore};
 use crate::platform::port::store::{Store, StoreError, Transactor};
@@ -35,7 +37,7 @@ pub enum SettingsError {
 }
 
 pub struct SaveToken {
-    pub ai: Arc<dyn AiProvider>,
+    pub ai: Arc<dyn AiProviders>,
     pub host: Arc<dyn CodeHost>,
     pub secrets: Arc<dyn SecretStore>,
 }
@@ -60,11 +62,13 @@ impl SaveToken {
 
     async fn check(&self, kind: SecretKind, token: &SecretString) -> Result<(), TokenError> {
         match kind {
-            SecretKind::AiKey => match self.ai.check_key(token).await {
-                Ok(KeyCheck::Accepted) => Ok(()),
-                Ok(KeyCheck::Rejected(reason)) => Err(TokenError::Rejected(reason)),
-                Err(error) => Err(TokenError::Unchecked(error.to_string())),
-            },
+            SecretKind::AiKey(provider) => {
+                match self.ai.for_kind(provider).check_key(token).await {
+                    Ok(KeyCheck::Accepted) => Ok(()),
+                    Ok(KeyCheck::Rejected(reason)) => Err(TokenError::Rejected(reason)),
+                    Err(error) => Err(TokenError::Unchecked(error.to_string())),
+                }
+            }
             SecretKind::GithubToken => match self.host.check_token(token).await {
                 Ok(TokenCheck::Accepted(_)) => Ok(()),
                 Ok(TokenCheck::Rejected(reason)) => Err(TokenError::Rejected(reason)),
@@ -86,8 +90,16 @@ impl DeleteToken {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SavedTokens {
-    pub ai_key: bool,
+    pub ai_keys: [(ProviderKind, bool); 3],
     pub github_token: bool,
+}
+
+impl SavedTokens {
+    pub fn ai_key(&self, provider: ProviderKind) -> bool {
+        self.ai_keys
+            .iter()
+            .any(|(kind, saved)| *kind == provider && *saved)
+    }
 }
 
 pub struct ReadSavedTokens {
@@ -96,8 +108,12 @@ pub struct ReadSavedTokens {
 
 impl ReadSavedTokens {
     pub async fn run(&self) -> Result<SavedTokens, TokenError> {
+        let mut ai_keys = ProviderKind::ALL.map(|kind| (kind, false));
+        for (kind, saved) in &mut ai_keys {
+            *saved = self.secrets.read(SecretKind::AiKey(*kind)).await?.is_some();
+        }
         Ok(SavedTokens {
-            ai_key: self.secrets.read(SecretKind::AiKey).await?.is_some(),
+            ai_keys,
             github_token: self.secrets.read(SecretKind::GithubToken).await?.is_some(),
         })
     }
@@ -125,15 +141,38 @@ pub struct SavePreferences {
 impl SavePreferences {
     pub async fn run(
         &self,
+        provider: ProviderKind,
         model: &str,
         token_budget: u64,
         daily_review_limit: u32,
     ) -> Result<Settings, SettingsError> {
-        let settings = Settings::new(model, token_budget, daily_review_limit)?;
+        let settings =
+            Settings::new(model, token_budget, daily_review_limit)?.with_provider(provider);
         let mut tx = self.transactor.begin().await?;
         self.store.save_settings(&mut *tx, &settings).await?;
         tx.commit().await?;
         Ok(settings)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderOption {
+    pub kind: ProviderKind,
+    pub key_saved: bool,
+}
+
+pub struct ListAiProviders {
+    pub secrets: Arc<dyn SecretStore>,
+}
+
+impl ListAiProviders {
+    pub async fn run(&self) -> Result<Vec<ProviderOption>, TokenError> {
+        let mut options = Vec::with_capacity(ProviderKind::ALL.len());
+        for kind in ProviderKind::ALL {
+            let key_saved = self.secrets.read(SecretKind::AiKey(kind)).await?.is_some();
+            options.push(ProviderOption { kind, key_saved });
+        }
+        Ok(options)
     }
 }
 
@@ -210,6 +249,7 @@ mod tests {
 
     use super::*;
     use crate::platform::port::ai_provider::{AiError, MockAiProvider};
+    use crate::platform::port::ai_providers::MockAiProviders;
     use crate::platform::port::code_host::{Account, CodeHostError, MockCodeHost};
     use crate::platform::port::secret_store::MockSecretStore;
     use crate::platform::port::store::{MockStore, MockTransactor, Transaction, Tx};
@@ -238,9 +278,16 @@ mod tests {
         (Arc::new(transactor), committed)
     }
 
+    fn registry(ai: MockAiProvider) -> Arc<dyn AiProviders> {
+        let ai: Arc<dyn crate::platform::port::ai_provider::AiProvider> = Arc::new(ai);
+        let mut providers = MockAiProviders::new();
+        providers.expect_for_kind().returning(move |_| ai.clone());
+        Arc::new(providers)
+    }
+
     fn save_token(ai: MockAiProvider, host: MockCodeHost, secrets: MockSecretStore) -> SaveToken {
         SaveToken {
-            ai: Arc::new(ai),
+            ai: registry(ai),
             host: Arc::new(host),
             secrets: Arc::new(secrets),
         }
@@ -259,7 +306,9 @@ mod tests {
             .returning(|_| Ok(KeyCheck::Rejected("bad key".into())));
         let flow = save_token(ai, MockCodeHost::new(), secrets_that_store_nothing());
 
-        let saved = flow.run(SecretKind::AiKey, "wrong".into()).await;
+        let saved = flow
+            .run(SecretKind::AiKey(ProviderKind::Anthropic), "wrong".into())
+            .await;
 
         assert_eq!(saved, Err(TokenError::Rejected("bad key".into())));
     }
@@ -289,7 +338,10 @@ mod tests {
             .returning(|_| Err(CodeHostError::Unauthorized));
         let flow = save_token(ai, host, secrets_that_store_nothing());
 
-        for kind in [SecretKind::AiKey, SecretKind::GithubToken] {
+        for kind in [
+            SecretKind::AiKey(ProviderKind::Anthropic),
+            SecretKind::GithubToken,
+        ] {
             let saved = flow.run(kind, "maybe".into()).await;
 
             assert!(matches!(saved, Err(TokenError::Unchecked(_))), "{saved:?}");
@@ -304,7 +356,9 @@ mod tests {
             secrets_that_store_nothing(),
         );
 
-        let saved = flow.run(SecretKind::AiKey, "  \n".into()).await;
+        let saved = flow
+            .run(SecretKind::AiKey(ProviderKind::Anthropic), "  \n".into())
+            .await;
 
         assert_eq!(saved, Err(TokenError::Empty));
     }
@@ -436,5 +490,114 @@ mod tests {
             Err(SettingsError::Invalid(InvalidInput::BranchPattern))
         );
         assert!(!committed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_key_is_checked_with_the_chosen_provider_and_stored_under_its_entry() {
+        let mut accepting = MockAiProvider::new();
+        accepting
+            .expect_check_key()
+            .once()
+            .returning(|_| Ok(KeyCheck::Accepted));
+        let accepting: Arc<dyn crate::platform::port::ai_provider::AiProvider> =
+            Arc::new(accepting);
+        let mut providers = MockAiProviders::new();
+        providers
+            .expect_for_kind()
+            .withf(|kind| *kind == ProviderKind::OpenAi)
+            .once()
+            .returning(move |_| accepting.clone());
+        let mut secrets = MockSecretStore::new();
+        secrets
+            .expect_save()
+            .withf(|kind, _| *kind == SecretKind::AiKey(ProviderKind::OpenAi))
+            .once()
+            .returning(|_, _| Ok(()));
+        let flow = SaveToken {
+            ai: Arc::new(providers),
+            host: Arc::new(MockCodeHost::new()),
+            secrets: Arc::new(secrets),
+        };
+
+        let saved = flow
+            .run(SecretKind::AiKey(ProviderKind::OpenAi), "k".into())
+            .await;
+
+        assert_eq!(saved, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn an_accepted_key_that_the_keychain_refuses_reports_it_without_the_key() {
+        let mut ai = MockAiProvider::new();
+        ai.expect_check_key().returning(|_| Ok(KeyCheck::Accepted));
+        let mut secrets = MockSecretStore::new();
+        secrets
+            .expect_save()
+            .returning(|_, _| Err(SecretError::Failed("locked".into())));
+        let flow = save_token(ai, MockCodeHost::new(), secrets);
+
+        let saved = flow
+            .run(SecretKind::AiKey(ProviderKind::Gemini), "sekret".into())
+            .await;
+
+        let Err(TokenError::Keychain(error)) = saved else {
+            panic!("expected a keychain error");
+        };
+        assert!(!error.to_string().contains("sekret"));
+    }
+
+    #[tokio::test]
+    async fn saved_tokens_and_provider_options_report_each_providers_key() {
+        let mut secrets = MockSecretStore::new();
+        secrets.expect_read().returning(|kind| {
+            Ok((kind == SecretKind::AiKey(ProviderKind::Gemini)).then(|| SecretString::from("x")))
+        });
+        let secrets: Arc<dyn SecretStore> = Arc::new(secrets);
+
+        let saved = ReadSavedTokens {
+            secrets: secrets.clone(),
+        }
+        .run()
+        .await
+        .unwrap();
+        let options = ListAiProviders { secrets }.run().await.unwrap();
+
+        assert!(saved.ai_key(ProviderKind::Gemini));
+        assert!(!saved.ai_key(ProviderKind::Anthropic));
+        assert!(!saved.github_token);
+        let flags: Vec<_> = options.iter().map(|o| (o.kind, o.key_saved)).collect();
+        assert_eq!(
+            flags,
+            vec![
+                (ProviderKind::Anthropic, false),
+                (ProviderKind::OpenAi, false),
+                (ProviderKind::Gemini, true)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn preferences_are_saved_with_the_provider_and_invalid_input_commits_nothing() {
+        let (transactor, committed) = transactor();
+        let mut store = MockStore::new();
+        store
+            .expect_save_settings()
+            .withf(|_, settings| settings.provider == ProviderKind::OpenAi)
+            .once()
+            .returning(|_, _| Ok(()));
+        let flow = SavePreferences {
+            transactor,
+            store: Arc::new(store),
+        };
+
+        let saved = flow
+            .run(ProviderKind::OpenAi, "gpt-5", 10, 2)
+            .await
+            .unwrap();
+        let refused = flow.run(ProviderKind::Gemini, "bad model", 10, 2).await;
+
+        assert_eq!(saved.provider, ProviderKind::OpenAi);
+        assert_eq!(refused, Err(SettingsError::Invalid(InvalidInput::Model)));
+        assert!(committed.load(Ordering::SeqCst));
     }
 }

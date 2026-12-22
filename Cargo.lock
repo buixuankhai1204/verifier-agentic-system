@@ -3162,6 +3162,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "mockall",
+ "pr-reviewer-core",
  "regex",
  "reqwest",
  "secrecy",

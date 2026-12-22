@@ -5,7 +5,9 @@ use uuid::Uuid;
 use crate::domain::anchoring::clean_text;
 use crate::domain::finding::{Finding, Verdict};
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
-use crate::domain::review::{NotADraft, Review};
+use crate::domain::review::{NotADraft, Review, ReviewStatus};
+use crate::domain::review_step::StepPage;
+use crate::platform::port::step_log::StepLog;
 use crate::platform::port::store::{Store, StoreError, Transactor, Tx};
 use crate::usecase::run_review::summary_of;
 
@@ -47,10 +49,44 @@ pub struct ListReviews {
     pub store: Arc<dyn Store>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedReview {
+    pub review: Review,
+    pub repository: String,
+}
+
 impl ListReviews {
-    pub async fn run(&self, page: PageRequest) -> Result<Page<Review>, ReviewsError> {
+    pub async fn run(
+        &self,
+        status: Option<ReviewStatus>,
+        page: PageRequest,
+    ) -> Result<Page<ListedReview>, ReviewsError> {
         let mut tx = self.transactor.begin().await?;
-        Ok(self.store.reviews(&mut *tx, page).await?)
+        let found = match status {
+            Some(status) => {
+                self.store
+                    .reviews_with_status(&mut *tx, status, page)
+                    .await?
+            }
+            None => self.store.reviews(&mut *tx, page).await?,
+        };
+        let mut items = Vec::with_capacity(found.items.len());
+        for review in found.items {
+            let repository = self
+                .store
+                .repository(&mut *tx, review.state().repository_id)
+                .await?
+                .map_or_else(
+                    || "unknown repository".to_owned(),
+                    |repository| format!("{}/{}", repository.owner, repository.name),
+                );
+            items.push(ListedReview { review, repository });
+        }
+        Ok(Page {
+            items,
+            total: found.total,
+            request: found.request,
+        })
     }
 }
 
@@ -71,6 +107,23 @@ impl ListFindings {
             .await?
             .ok_or(ReviewsError::UnknownReview)?;
         Ok(self.store.findings(&mut *tx, review_id, page).await?)
+    }
+}
+
+pub struct ListReviewSteps {
+    pub transactor: Arc<dyn Transactor>,
+    pub store: Arc<dyn Store>,
+    pub steps: Arc<dyn StepLog>,
+}
+
+impl ListReviewSteps {
+    pub async fn run(&self, review_id: Uuid, page: PageRequest) -> Result<StepPage, ReviewsError> {
+        let mut tx = self.transactor.begin().await?;
+        self.store
+            .review(&mut *tx, review_id)
+            .await?
+            .ok_or(ReviewsError::UnknownReview)?;
+        Ok(self.steps.steps(&mut *tx, review_id, page).await?)
     }
 }
 

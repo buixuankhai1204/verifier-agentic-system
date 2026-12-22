@@ -4,9 +4,12 @@ use std::sync::Arc;
 use anthropic::ErrorType;
 use anthropic::transport::mock::MockHttpClient;
 use pr_reviewer_core::adapter::anthropic::AnthropicProvider;
+use pr_reviewer_core::adapter::gemini::GeminiProvider;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::keychain::Keychain;
+use pr_reviewer_core::adapter::openai::OpenAiProvider;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::platform::port::ai_providers::AiProviderSet;
 use pr_reviewer_lib::{SettingsFlows, handler, open_flows};
 use serde_json::{Value, json};
 use tauri::ipc::{CallbackFn, InvokeBody};
@@ -28,6 +31,15 @@ struct Shell {
 
 impl Shell {
     async fn start(github: &MockServer) -> Self {
+        Self::start_with(
+            github,
+            &MockServer::start().await,
+            &MockServer::start().await,
+        )
+        .await
+    }
+
+    async fn start_with(github: &MockServer, openai: &MockServer, gemini: &MockServer) -> Self {
         let data = TempDir::new().unwrap();
         let ai = MockHttpClient::new();
         let store = Arc::new(
@@ -41,7 +53,11 @@ impl Shell {
             .build(mock_context(noop_assets()))
             .unwrap();
         app.manage(SettingsFlows::new(
-            Arc::new(AnthropicProvider::with_http_client(ai.clone())),
+            Arc::new(AiProviderSet::new(
+                Arc::new(AnthropicProvider::with_http_client(ai.clone())),
+                Arc::new(OpenAiProvider::with_base_url(&openai.uri()).unwrap()),
+                Arc::new(GeminiProvider::with_base_url(&gemini.uri()).unwrap()),
+            )),
             Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
             Arc::new(secrets),
             store.clone(),
@@ -129,7 +145,10 @@ async fn saved_tokens_reach_only_the_keychain() {
     shell.call("list_repositories", json!({"page": 1})).unwrap();
     shell.call("preferences", json!({})).unwrap();
 
-    assert_eq!(saved, json!({"aiKey": true, "githubToken": true}));
+    assert_eq!(
+        saved,
+        json!({"aiKey": true, "aiKeys": {"anthropic": true, "openai": false, "gemini": false}, "githubToken": true})
+    );
     for secret in [&ai_key, &github_token] {
         assert!(shell.responses.iter().all(|reply| !reply.contains(secret)));
         assert_eq!(
@@ -156,7 +175,10 @@ async fn rejected_tokens_are_reported_and_not_kept() {
 
     assert_eq!(ai, Err(json!("the AI provider rejected the key")));
     assert_eq!(host, Err(json!("GitHub rejected the token")));
-    assert_eq!(saved, json!({"aiKey": false, "githubToken": false}));
+    assert_eq!(
+        saved,
+        json!({"aiKey": false, "aiKeys": {"anthropic": false, "openai": false, "gemini": false}, "githubToken": false})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -208,7 +230,7 @@ async fn preferences_and_repository_changes_are_read_back() {
     );
     assert_eq!(
         preferences,
-        json!({"model": "m-2", "tokenBudget": 10, "dailyReviewLimit": 3})
+        json!({"provider": "anthropic", "model": "m-2", "tokenBudget": 10, "dailyReviewLimit": 3})
     );
     assert_eq!(again, Err(json!("this repository is already watched")));
 }
@@ -222,4 +244,141 @@ async fn the_real_adapters_compose_in_a_directory_that_does_not_exist_yet() {
 
     assert!(composed.is_ok(), "{:?}", composed.err());
     assert!(directory.join("pr-reviewer.sqlite").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_is_checked_only_with_its_provider_and_kept_under_that_provider() {
+    let github = github_answering(200).await;
+    let openai = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .expect(1)
+        .mount(&openai)
+        .await;
+    let mut shell = Shell::start_with(&github, &openai, &MockServer::start().await).await;
+    let key = ["openai", "value", "under", "test"].join("-");
+
+    shell
+        .call(
+            "save_token",
+            json!({"kind": "aiKey", "provider": "openai", "token": key}),
+        )
+        .unwrap();
+    let saved = shell.call("saved_tokens", json!({})).unwrap();
+    let providers = shell.call("ai_providers", json!({})).unwrap();
+
+    assert_eq!(
+        saved["aiKeys"],
+        json!({"anthropic": false, "openai": true, "gemini": false})
+    );
+    assert_eq!(saved["aiKey"], json!(false));
+    let flags: Vec<_> = providers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].clone(), p["keySaved"].clone()))
+        .collect();
+    assert_eq!(
+        flags,
+        vec![
+            (json!("anthropic"), json!(false)),
+            (json!("openai"), json!(true)),
+            (json!("gemini"), json!(false))
+        ]
+    );
+    assert_eq!(providers[1]["name"], json!("OpenAI"));
+    assert_eq!(providers[1]["defaultModel"], json!("gpt-5"));
+    assert!(shell.responses.iter().all(|reply| !reply.contains(&key)));
+    assert_eq!(files_holding(shell.data.path(), &key), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_provider_key_is_refused_with_the_reason_and_not_kept() {
+    let github = github_answering(200).await;
+    let gemini = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&gemini)
+        .await;
+    let mut shell = Shell::start_with(&github, &MockServer::start().await, &gemini).await;
+    let key = ["gemini", "value", "under", "test"].join("-");
+
+    let rejected = shell.call(
+        "save_token",
+        json!({"kind": "aiKey", "provider": "gemini", "token": key}),
+    );
+    let saved = shell.call("saved_tokens", json!({})).unwrap();
+
+    assert_eq!(rejected, Err(json!("the AI provider rejected the key")));
+    assert_eq!(
+        saved["aiKeys"],
+        json!({"anthropic": false, "openai": false, "gemini": false})
+    );
+    assert!(shell.responses.iter().all(|reply| !reply.contains(&key)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_one_providers_key_leaves_the_other_providers_keys() {
+    let github = github_answering(200).await;
+    let accepting = || async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [], "models": []})),
+            )
+            .mount(&server)
+            .await;
+        server
+    };
+    let (openai, gemini) = (accepting().await, accepting().await);
+    let mut shell = Shell::start_with(&github, &openai, &gemini).await;
+    for provider in ["openai", "gemini"] {
+        shell
+            .call(
+                "save_token",
+                json!({"kind": "aiKey", "provider": provider, "token": "fine"}),
+            )
+            .unwrap();
+    }
+
+    shell
+        .call(
+            "delete_token",
+            json!({"kind": "aiKey", "provider": "gemini"}),
+        )
+        .unwrap();
+    let saved = shell.call("saved_tokens", json!({})).unwrap();
+
+    assert_eq!(
+        saved["aiKeys"],
+        json!({"anthropic": false, "openai": true, "gemini": false})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preferences_carry_the_provider_and_an_unknown_one_changes_nothing() {
+    let github = github_answering(200).await;
+    let mut shell = Shell::start(&github).await;
+
+    let saved = shell
+        .call(
+            "save_preferences",
+            json!({"provider": "gemini", "model": "gemini-2.5-pro", "tokenBudget": 10, "dailyReviewLimit": 3}),
+        )
+        .unwrap();
+    let unknown = shell.call(
+        "save_preferences",
+        json!({"provider": "mystery", "model": "m", "tokenBudget": 10, "dailyReviewLimit": 3}),
+    );
+    let unknown_key = shell.call(
+        "save_token",
+        json!({"kind": "aiKey", "provider": "mystery", "token": "k"}),
+    );
+    let read = shell.call("preferences", json!({})).unwrap();
+
+    assert_eq!(saved["provider"], json!("gemini"));
+    assert_eq!(read["provider"], json!("gemini"));
+    assert!(unknown.is_err());
+    assert!(unknown_key.is_err());
 }

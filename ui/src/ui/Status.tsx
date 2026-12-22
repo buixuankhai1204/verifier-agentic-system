@@ -18,16 +18,3 @@ export function Status({ outcome }: { outcome: Outcome }) {
     </>
   );
 }
-
-export function LoadFailed({ reason, retry }: { reason: string; retry: () => void }) {
-  return (
-    <div>
-      <p role="alert" className="note danger">
-        {reason}
-      </p>
-      <button type="button" onClick={retry}>
-        Try again
-      </button>
-    </div>
-  );
-}

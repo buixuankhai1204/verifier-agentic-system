@@ -312,9 +312,9 @@ test('a refused post says why and reads the review again', async () => {
 });
 
 test.each([
-  ['stale', 'Stale ·'],
-  ['posted', 'Posted ·'],
-  ['posting', 'Posting ·'],
+  ['stale', 'Stale'],
+  ['posted', 'Posted'],
+  ['posting', 'Posting'],
 ] as const)(
   'a refused post is dropped when the review read after it is %s',
   async (status, shown) => {
@@ -330,7 +330,11 @@ test.each([
 
     fireEvent.click(button('Post review'));
 
-    await waitFor(() => expect(screen.getByRole('article')).toHaveTextContent(shown));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('article')).getByText(shown, { selector: '.ui-chip' }),
+      ).toBeInTheDocument(),
+    );
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   },
 );
@@ -362,6 +366,17 @@ test.each(['posting', 'posted', 'stale'] as const)(
     await screen.findByText('The session is never expired.');
 
     const card = screen.getByRole('article');
-    expect(within(card).getAllByRole('button')).toEqual([button('Hide details')]);
+    expect(
+      within(card)
+        .getAllByRole('button')
+        .map((one) => one.textContent),
+    ).toEqual([
+      'Hide details',
+      'All (1)',
+      'Blocker (1)',
+      'Should fix (0)',
+      'Nit (0)',
+      'Question (0)',
+    ]);
   },
 );

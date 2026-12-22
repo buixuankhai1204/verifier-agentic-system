@@ -1,22 +1,21 @@
+import { notifySetupChanged } from '../onboarding/setupChanged';
 import { useId, useRef, useState, type SyntheticEvent } from 'react';
 import { deleteToken, savedTokens, saveToken, type TokenKind } from './api';
-import { done, failed, LoadFailed, Status, type Outcome } from './Status';
-import { useLoaded } from './useLoaded';
+import { done, failed, Status, type Outcome } from '../ui/Status';
+import { ErrorRetry } from '../ui/ErrorRetry';
+import { useLoaded } from '../ui/useLoaded';
 
 export function Tokens() {
   const { loaded, retry } = useLoaded(savedTokens);
 
   return (
     <section aria-labelledby="tokens-heading">
-      <h2 id="tokens-heading">Tokens</h2>
-      <p className="muted">
-        Each token is checked with its provider, then kept only in the OS keychain.
-      </p>
+      <h2 id="tokens-heading">GitHub</h2>
+      <p className="muted">The token is checked with GitHub, then kept only in the OS keychain.</p>
       {loaded.status === 'loading' ? <p>Reading the keychain…</p> : null}
-      {loaded.status === 'failed' ? <LoadFailed reason={loaded.reason} retry={retry} /> : null}
+      {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
       {loaded.status === 'ready' ? (
         <>
-          <TokenForm kind="aiKey" label="AI key" initiallySaved={loaded.value.aiKey} />
           <TokenForm
             kind="githubToken"
             label="GitHub token"
@@ -51,10 +50,12 @@ function TokenForm({ kind, label, initiallySaved }: TokenFormProps) {
         setToken('');
         setSaved(true);
         setOutcome(done(`${label} saved.`));
+        notifySetupChanged();
       } else {
         await deleteToken(kind);
         setSaved(false);
         setOutcome(done(`${label} deleted.`));
+        notifySetupChanged();
       }
     } catch (reason) {
       setOutcome(failed(reason));
@@ -78,6 +79,7 @@ function TokenForm({ kind, label, initiallySaved }: TokenFormProps) {
           autoComplete="off"
           spellCheck={false}
           required
+          data-setup={kind === 'githubToken' ? 'github-token' : undefined}
           readOnly={busy !== null}
           value={token}
           aria-describedby={state}

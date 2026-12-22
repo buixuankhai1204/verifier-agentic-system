@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 use secrecy::SecretString;
 
+use crate::domain::provider::ProviderKind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretKind {
-    AiKey,
+    AiKey(ProviderKind),
     GithubToken,
 }
 

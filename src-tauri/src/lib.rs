@@ -5,10 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pr_reviewer_core::adapter::anthropic::AnthropicProvider;
+use pr_reviewer_core::adapter::gemini::GeminiProvider;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::gitmirror::GitMirror;
 use pr_reviewer_core::adapter::keychain::Keychain;
+use pr_reviewer_core::adapter::openai::OpenAiProvider;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::platform::port::ai_providers::AiProviderSet;
 use tauri::{App, Builder, Manager, Runtime};
 
 pub use commands::handler;
@@ -57,24 +60,35 @@ pub async fn open_flows(
     let store = Arc::new(SqliteStore::open(&directory.join(DATABASE)).await?);
     let host = Arc::new(GitHub::new()?);
     let secrets = Arc::new(Keychain::platform()?);
-    let ai = Arc::new(AnthropicProvider::new()?);
+    let providers = Arc::new(AiProviderSet::new(
+        Arc::new(AnthropicProvider::new()?),
+        Arc::new(OpenAiProvider::new()?),
+        Arc::new(GeminiProvider::new()?),
+    ));
     let settings = SettingsFlows::new(
-        ai.clone(),
+        providers.clone(),
         host.clone(),
         secrets.clone(),
         store.clone(),
         store.clone(),
     );
     let lessons = LessonFlows::new(store.clone(), store.clone());
-    let reviews = ReviewFlows::new(host.clone(), secrets.clone(), store.clone(), store.clone());
+    let reviews = ReviewFlows::new(
+        host.clone(),
+        secrets.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+    );
     let scanner = ScanFlows::new(ScanPorts {
-        ai,
+        providers,
         host,
         secrets,
         reader: Arc::new(GitMirror::new(directory.join(MIRRORS))),
         transactor: store.clone(),
         store: store.clone(),
-        lessons: store,
+        lessons: store.clone(),
+        steps: store,
     });
     scanner.recover().await?;
     Ok((settings, reviews, lessons, scanner))

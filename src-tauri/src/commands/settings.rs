@@ -1,25 +1,30 @@
 use std::sync::Arc;
 
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
-use pr_reviewer_core::platform::port::ai_provider::AiProvider;
+use pr_reviewer_core::domain::provider::ProviderKind;
+use pr_reviewer_core::domain::repository::InvalidInput;
+use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_core::usecase::settings::{
-    AddRepository, DeleteToken, ListRepositories, ReadPreferences, ReadSavedTokens,
-    SavePreferences, SaveToken, UpdateRepository,
+    AddRepository, DeleteToken, ListAiProviders, ListRepositories, ReadPreferences,
+    ReadSavedTokens, SavePreferences, SaveToken, UpdateRepository,
 };
 use secrecy::SecretString;
 use serde::Deserialize;
 use tauri::State;
 use uuid::Uuid;
 
-use super::response::{PageResponse, PreferencesResponse, RepositoryResponse, SavedTokensResponse};
+use super::response::{
+    PageResponse, PreferencesResponse, ProviderResponse, RepositoryResponse, SavedTokensResponse,
+};
 
 pub struct SettingsFlows {
     save_token: SaveToken,
     delete_token: DeleteToken,
     read_saved_tokens: ReadSavedTokens,
+    list_ai_providers: ListAiProviders,
     read_preferences: ReadPreferences,
     save_preferences: SavePreferences,
     list_repositories: ListRepositories,
@@ -29,7 +34,7 @@ pub struct SettingsFlows {
 
 impl SettingsFlows {
     pub fn new(
-        ai: Arc<dyn AiProvider>,
+        ai: Arc<dyn AiProviders>,
         host: Arc<dyn CodeHost>,
         secrets: Arc<dyn SecretStore>,
         transactor: Arc<dyn Transactor>,
@@ -42,6 +47,9 @@ impl SettingsFlows {
                 secrets: secrets.clone(),
             },
             delete_token: DeleteToken {
+                secrets: secrets.clone(),
+            },
+            list_ai_providers: ListAiProviders {
                 secrets: secrets.clone(),
             },
             read_saved_tokens: ReadSavedTokens { secrets },
@@ -73,12 +81,17 @@ pub enum TokenKind {
     GithubToken,
 }
 
-impl From<TokenKind> for SecretKind {
-    fn from(kind: TokenKind) -> Self {
-        match kind {
-            TokenKind::AiKey => Self::AiKey,
-            TokenKind::GithubToken => Self::GithubToken,
-        }
+fn secret_kind(kind: TokenKind, provider: Option<String>) -> Reply<SecretKind> {
+    match kind {
+        TokenKind::AiKey => Ok(SecretKind::AiKey(provider_of(provider)?)),
+        TokenKind::GithubToken => Ok(SecretKind::GithubToken),
+    }
+}
+
+fn provider_of(provider: Option<String>) -> Reply<ProviderKind> {
+    match provider {
+        None => Ok(ProviderKind::default()),
+        Some(id) => ProviderKind::parse(&id).ok_or_else(|| reason(InvalidInput::Provider)),
     }
 }
 
@@ -92,19 +105,28 @@ fn reason(error: impl std::error::Error) -> String {
 pub async fn save_token(
     flows: State<'_, SettingsFlows>,
     kind: TokenKind,
+    provider: Option<String>,
     token: String,
 ) -> Reply<()> {
+    let kind = secret_kind(kind, provider)?;
     let token = SecretString::from(token);
-    flows
-        .save_token
-        .run(kind.into(), token)
-        .await
-        .map_err(reason)
+    flows.save_token.run(kind, token).await.map_err(reason)
 }
 
 #[tauri::command]
-pub async fn delete_token(flows: State<'_, SettingsFlows>, kind: TokenKind) -> Reply<()> {
-    flows.delete_token.run(kind.into()).await.map_err(reason)
+pub async fn delete_token(
+    flows: State<'_, SettingsFlows>,
+    kind: TokenKind,
+    provider: Option<String>,
+) -> Reply<()> {
+    let kind = secret_kind(kind, provider)?;
+    flows.delete_token.run(kind).await.map_err(reason)
+}
+
+#[tauri::command]
+pub async fn ai_providers(flows: State<'_, SettingsFlows>) -> Reply<Vec<ProviderResponse>> {
+    let options = flows.list_ai_providers.run().await.map_err(reason)?;
+    Ok(options.into_iter().map(Into::into).collect())
 }
 
 #[tauri::command]
@@ -122,13 +144,15 @@ pub async fn preferences(flows: State<'_, SettingsFlows>) -> Reply<PreferencesRe
 #[tauri::command]
 pub async fn save_preferences(
     flows: State<'_, SettingsFlows>,
+    provider: Option<String>,
     model: String,
     token_budget: u64,
     daily_review_limit: u32,
 ) -> Reply<PreferencesResponse> {
+    let provider = provider_of(provider)?;
     let settings = flows
         .save_preferences
-        .run(&model, token_budget, daily_review_limit)
+        .run(provider, &model, token_budget, daily_review_limit)
         .await
         .map_err(reason)?;
     Ok(settings.into())

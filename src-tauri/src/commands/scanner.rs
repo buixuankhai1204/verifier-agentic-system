@@ -3,11 +3,12 @@ use std::time::Duration;
 
 use chrono::Utc;
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
-use pr_reviewer_core::platform::port::ai_provider::AiProvider;
+use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::code_reader::CodeReader;
 use pr_reviewer_core::platform::port::lesson_store::LessonStore;
 use pr_reviewer_core::platform::port::secret_store::SecretStore;
+use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
 use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
@@ -24,13 +25,14 @@ use super::response::{ReviewResponse, ScanStatusResponse};
 const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub struct ScanPorts {
-    pub ai: Arc<dyn AiProvider>,
+    pub providers: Arc<dyn AiProviders>,
     pub host: Arc<dyn CodeHost>,
     pub secrets: Arc<dyn SecretStore>,
     pub reader: Arc<dyn CodeReader>,
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
     pub lessons: Arc<dyn LessonStore>,
+    pub steps: Arc<dyn StepLog>,
 }
 
 pub struct ScanFlows {
@@ -45,13 +47,14 @@ pub struct ScanFlows {
 impl ScanFlows {
     pub fn new(ports: ScanPorts) -> Self {
         let ScanPorts {
-            ai,
+            providers,
             host,
             secrets,
             reader,
             transactor,
             store,
             lessons,
+            steps,
         } = ports;
         let state = Arc::new(ScanState::default());
         Self {
@@ -71,7 +74,7 @@ impl ScanFlows {
                     secrets: secrets.clone(),
                     host: host.clone(),
                     reader: reader.clone(),
-                    provider: ai.clone(),
+                    providers: providers.clone(),
                 },
                 state: state.clone(),
             },
@@ -85,7 +88,8 @@ impl ScanFlows {
                     secrets: secrets.clone(),
                     host: host.clone(),
                     reader,
-                    provider: ai,
+                    providers,
+                    steps,
                 },
                 post_review: PostReview {
                     transactor: transactor.clone(),

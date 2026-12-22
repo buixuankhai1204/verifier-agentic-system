@@ -1,24 +1,34 @@
 use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
 use pr_reviewer_core::domain::pagination::Page;
+use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{Review, ReviewStatus};
+use pr_reviewer_core::domain::review_step::{ReviewStep, StepPage};
+use pr_reviewer_core::usecase::reviews::ListedReview;
 use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
-use pr_reviewer_core::usecase::settings::SavedTokens;
+use pr_reviewer_core::usecase::settings::{ProviderOption, SavedTokens};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedTokensResponse {
     ai_key: bool,
+    ai_keys: BTreeMap<&'static str, bool>,
     github_token: bool,
 }
 
 impl From<SavedTokens> for SavedTokensResponse {
     fn from(saved: SavedTokens) -> Self {
         Self {
-            ai_key: saved.ai_key,
+            ai_key: saved.ai_key(ProviderKind::Anthropic),
+            ai_keys: saved
+                .ai_keys
+                .iter()
+                .map(|(kind, saved)| (kind.id(), *saved))
+                .collect(),
             github_token: saved.github_token,
         }
     }
@@ -27,6 +37,7 @@ impl From<SavedTokens> for SavedTokensResponse {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesResponse {
+    provider: &'static str,
     model: String,
     token_budget: u64,
     daily_review_limit: u32,
@@ -35,9 +46,32 @@ pub struct PreferencesResponse {
 impl From<Settings> for PreferencesResponse {
     fn from(settings: Settings) -> Self {
         Self {
+            provider: settings.provider.id(),
             model: settings.model,
             token_budget: settings.token_budget,
             daily_review_limit: settings.daily_review_limit,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderResponse {
+    id: &'static str,
+    name: &'static str,
+    default_model: &'static str,
+    suggested_models: &'static [&'static str],
+    key_saved: bool,
+}
+
+impl From<ProviderOption> for ProviderResponse {
+    fn from(option: ProviderOption) -> Self {
+        Self {
+            id: option.kind.id(),
+            name: option.kind.display_name(),
+            default_model: option.kind.default_model(),
+            suggested_models: option.kind.suggested_models(),
+            key_saved: option.key_saved,
         }
     }
 }
@@ -64,7 +98,7 @@ impl From<Repository> for RepositoryResponse {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StatusResponse {
     Queued,
@@ -86,6 +120,37 @@ impl From<ReviewStatus> for StatusResponse {
             ReviewStatus::Posted => Self::Posted,
             ReviewStatus::Stale => Self::Stale,
             ReviewStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<StatusResponse> for ReviewStatus {
+    fn from(status: StatusResponse) -> Self {
+        match status {
+            StatusResponse::Queued => Self::Queued,
+            StatusResponse::Running => Self::Running,
+            StatusResponse::Draft => Self::Draft,
+            StatusResponse::Posting => Self::Posting,
+            StatusResponse::Posted => Self::Posted,
+            StatusResponse::Stale => Self::Stale,
+            StatusResponse::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedReviewResponse {
+    #[serde(flatten)]
+    review: ReviewResponse,
+    repository: String,
+}
+
+impl From<ListedReview> for ListedReviewResponse {
+    fn from(listed: ListedReview) -> Self {
+        Self {
+            review: listed.review.into(),
+            repository: listed.repository,
         }
     }
 }
@@ -272,6 +337,50 @@ impl<T, U: From<T>> From<Page<T>> for PageResponse<U> {
             total: page.total,
             page: page.request.page(),
             per_page: page.request.per_page(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepResponse {
+    id: Uuid,
+    position: u32,
+    tool: String,
+    target: String,
+    outcome: String,
+}
+
+impl From<ReviewStep> for StepResponse {
+    fn from(step: ReviewStep) -> Self {
+        Self {
+            id: step.id,
+            position: step.position,
+            tool: step.tool,
+            target: step.target,
+            outcome: step.outcome,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepPageResponse {
+    items: Vec<StepResponse>,
+    total: u64,
+    page: u32,
+    per_page: u32,
+    truncated: bool,
+}
+
+impl From<StepPage> for StepPageResponse {
+    fn from(page: StepPage) -> Self {
+        Self {
+            items: page.items.into_iter().map(StepResponse::from).collect(),
+            total: page.total,
+            page: page.request.page(),
+            per_page: page.request.per_page(),
+            truncated: page.truncated,
         }
     }
 }

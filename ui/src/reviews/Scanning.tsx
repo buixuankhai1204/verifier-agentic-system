@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pages } from '../lessons/Pages';
 import { listRepositories, type Repository } from '../settings/api';
-import { useLoaded } from '../settings/useLoaded';
+import { useLoaded } from '../ui/useLoaded';
 import { scanStatus, type RepositoryScan } from './api';
 
 export const SCAN_POLL_MS = 5000;

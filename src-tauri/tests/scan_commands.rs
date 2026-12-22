@@ -3,13 +3,16 @@ use std::time::Duration;
 
 use chrono::Utc;
 use pr_reviewer_core::adapter::anthropic::AnthropicProvider;
+use pr_reviewer_core::adapter::gemini::GeminiProvider;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::adapter::gitmirror::GitMirror;
 use pr_reviewer_core::adapter::keychain::Keychain;
+use pr_reviewer_core::adapter::openai::OpenAiProvider;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{NewReview, Review, ReviewStatus, TokenUsage};
+use pr_reviewer_core::platform::port::ai_providers::AiProviderSet;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_lib::{ScanFlows, ScanPorts, handler, open_flows, start_scanning};
@@ -97,13 +100,18 @@ async fn shell(
         .build(mock_context(noop_assets()))
         .unwrap();
     app.manage(ScanFlows::new(ScanPorts {
-        ai: Arc::new(AnthropicProvider::new().unwrap()),
+        providers: Arc::new(AiProviderSet::new(
+            Arc::new(AnthropicProvider::new().unwrap()),
+            Arc::new(OpenAiProvider::new().unwrap()),
+            Arc::new(GeminiProvider::new().unwrap()),
+        )),
         host: Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
         secrets,
         reader: Arc::new(GitMirror::new(directory.path().join("mirrors"))),
         transactor: store.clone(),
         store: store.clone(),
-        lessons: store,
+        lessons: store.clone(),
+        steps: store,
     }));
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
@@ -216,11 +224,14 @@ async fn the_started_scanner_queues_an_open_pull_request_and_runs_it() {
     })
     .await
     .expect("the queued review runs");
-    assert_eq!(failed.state().reason.as_deref(), Some("no AI key is saved"));
+    assert_eq!(
+        failed.state().reason.as_deref(),
+        Some("no Anthropic key is saved")
+    );
     let status = call(&window, "scan_status", json!({"page": 1})).unwrap();
     assert_eq!(
         status["repositories"]["items"][0]["error"],
-        "no AI key is saved"
+        "no Anthropic key is saved"
     );
     assert!(status["lastFinishedAt"].is_string(), "{status}");
 
