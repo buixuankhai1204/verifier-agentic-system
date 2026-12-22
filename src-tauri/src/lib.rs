@@ -60,14 +60,13 @@ pub async fn open_flows(
     let store = Arc::new(SqliteStore::open(&directory.join(DATABASE)).await?);
     let host = Arc::new(GitHub::new()?);
     let secrets = Arc::new(Keychain::platform()?);
-    let ai = Arc::new(AnthropicProvider::new()?);
     let providers = Arc::new(AiProviderSet::new(
-        ai.clone(),
+        Arc::new(AnthropicProvider::new()?),
         Arc::new(OpenAiProvider::new()?),
         Arc::new(GeminiProvider::new()?),
     ));
     let settings = SettingsFlows::new(
-        providers,
+        providers.clone(),
         host.clone(),
         secrets.clone(),
         store.clone(),
@@ -76,7 +75,7 @@ pub async fn open_flows(
     let lessons = LessonFlows::new(store.clone(), store.clone());
     let reviews = ReviewFlows::new(host.clone(), secrets.clone(), store.clone(), store.clone());
     let scanner = ScanFlows::new(ScanPorts {
-        ai,
+        providers,
         host,
         secrets,
         reader: Arc::new(GitMirror::new(directory.join(MIRRORS))),

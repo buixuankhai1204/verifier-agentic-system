@@ -7,9 +7,10 @@ use tokio::sync::Barrier;
 
 use super::*;
 use crate::domain::pagination::Page;
+use crate::domain::provider::ProviderKind;
 use crate::domain::review::{GithubIds, NewReview, ReviewState, ReviewStatus};
 use crate::platform::port::ai_provider::{
-    AiError, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
+    AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
 };
 use crate::platform::port::code_host::{
     IssueComment, MockCodeHost, PullReview, Reaction, ReviewComment,
@@ -375,10 +376,25 @@ fn reader() -> MockCodeReader {
     reader
 }
 
+struct Registry {
+    model: Arc<Model>,
+    requested: Arc<Mutex<Vec<ProviderKind>>>,
+}
+
+impl AiProviders for Registry {
+    fn for_kind(&self, kind: ProviderKind) -> Arc<dyn AiProvider> {
+        self.requested.lock().unwrap().push(kind);
+        self.model.clone()
+    }
+}
+
 struct World {
     memory: Arc<Memory>,
     model: Arc<Model>,
     learn: Learn,
+    chosen: Arc<Mutex<(ProviderKind, ProviderKind)>>,
+    requested: Arc<Mutex<Vec<ProviderKind>>>,
+    key_reads: Arc<Mutex<Vec<SecretKind>>>,
 }
 
 impl World {
@@ -400,18 +416,30 @@ impl World {
             repository.feedback_mark = *marks.mark.lock().unwrap();
             Ok(Some(repository))
         });
-        store.expect_settings().returning(|_| {
+        let chosen = Arc::new(Mutex::new((
+            ProviderKind::Anthropic,
+            ProviderKind::Anthropic,
+        )));
+        let choice = Arc::clone(&chosen);
+        let settings_reads = AtomicUsize::new(0);
+        store.expect_settings().returning(move |_| {
+            let (first, afterwards) = *choice.lock().unwrap();
+            let read = settings_reads.fetch_add(1, Ordering::SeqCst);
             Ok(Settings {
-                provider: ProviderKind::Anthropic,
+                provider: if read == 0 { first } else { afterwards },
                 model: "model-asked".to_owned(),
                 token_budget: 1_000_000,
                 daily_review_limit: 20,
             })
         });
         let mut secrets = MockSecretStore::new();
-        secrets
-            .expect_read()
-            .returning(|_| Ok(Some(SecretString::from("secret-value"))));
+        let key_reads = Arc::new(Mutex::new(Vec::new()));
+        let reading = Arc::clone(&key_reads);
+        secrets.expect_read().returning(move |kind| {
+            reading.lock().unwrap().push(kind);
+            Ok(Some(SecretString::from("secret-value")))
+        });
+        let requested = Arc::new(Mutex::new(Vec::new()));
         let learn = Learn {
             transactor: Arc::new(open.clone()),
             store: Arc::new(store),
@@ -419,12 +447,18 @@ impl World {
             secrets: Arc::new(secrets),
             host: Arc::new(host(&open)),
             reader: Arc::new(reader()),
-            provider: model.clone(),
+            providers: Arc::new(Registry {
+                model: model.clone(),
+                requested: Arc::clone(&requested),
+            }),
         };
         Self {
             memory,
             model,
             learn,
+            chosen,
+            requested,
+            key_reads,
         }
     }
 
@@ -637,7 +671,7 @@ async fn nothing_is_read_without_a_saved_token_or_a_watched_repository() {
 
     assert!(matches!(
         no_token.run(day(12)).await,
-        Err(LearnError::NoToken("AI key"))
+        Err(LearnError::NoAiKey("Anthropic"))
     ));
     assert!(matches!(
         unwatched.run(day(12)).await,
@@ -728,4 +762,42 @@ async fn a_lesson_with_an_unreadable_path_is_dropped_rather_than_applied_everywh
 
     assert!(world.lessons().is_empty());
     assert_eq!(world.mark(), Some(day(12)));
+}
+
+#[tokio::test]
+async fn a_run_reads_the_key_of_and_asks_the_provider_chosen_when_it_started() {
+    let world = World::watched_before();
+    *world.chosen.lock().unwrap() = (ProviderKind::Gemini, ProviderKind::OpenAi);
+
+    assert_eq!(world.run(day(12)).await.unwrap(), 4);
+    assert_eq!(*world.requested.lock().unwrap(), [ProviderKind::Gemini]);
+    assert_eq!(world.run(day(13)).await.unwrap(), 0);
+
+    assert_eq!(
+        *world.key_reads.lock().unwrap(),
+        [
+            SecretKind::AiKey(ProviderKind::Gemini),
+            SecretKind::GithubToken,
+            SecretKind::AiKey(ProviderKind::OpenAi),
+            SecretKind::GithubToken,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_a_key_for_the_chosen_provider_the_run_names_it_and_asks_nobody() {
+    let mut world = World::new();
+    *world.chosen.lock().unwrap() = (ProviderKind::OpenAi, ProviderKind::OpenAi);
+    let mut secrets = MockSecretStore::new();
+    secrets.expect_read().returning(|kind| match kind {
+        SecretKind::AiKey(_) => Ok(None),
+        SecretKind::GithubToken => Ok(Some(SecretString::from("host-token"))),
+    });
+    world.learn.secrets = Arc::new(secrets);
+
+    let error = world.run(day(12)).await.unwrap_err();
+
+    assert!(error.to_string().contains("OpenAI"), "{error}");
+    assert!(world.requested.lock().unwrap().is_empty());
+    assert_eq!(world.asked(), 0);
 }

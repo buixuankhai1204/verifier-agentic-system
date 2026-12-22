@@ -6,11 +6,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::pagination::PageRequest;
+use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{NewReview, Review, ReviewStatus};
 use pr_reviewer_core::platform::port::ai_provider::{
     AiError, AiProvider, AssistantTurn, KeyCheck, Message, Prompt, Reply, ReplyFailure, StopReason,
 };
+use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_host::{
     Account, ChangedFile, CodeHost, CodeHostError, CommentKind, Commit, IssueComment,
     NewReview as Submission, PullRequest, PullReview, Reaction, RepoName, ReviewComment,
@@ -35,7 +37,7 @@ const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn secret(kind: SecretKind) -> String {
     let name = match kind {
-        SecretKind::AiKey(_) => "ai",
+        SecretKind::AiKey(provider) => provider.id(),
         SecretKind::GithubToken => "host",
     };
     [name, "value", "under", "test"].join("-")
@@ -270,7 +272,9 @@ impl CodeReader for Reader {
     }
 }
 
-struct Model;
+struct Model {
+    echoes_the_key: bool,
+}
 
 #[async_trait]
 impl AiProvider for Model {
@@ -280,10 +284,13 @@ impl AiProvider for Model {
 
     async fn reply(
         &self,
-        _key: &SecretString,
+        key: &SecretString,
         _prompt: &Prompt,
         _history: &[Message],
     ) -> Result<Reply, ReplyFailure> {
+        if self.echoes_the_key {
+            return Err(AiError::InvalidRequest(format!("bad key {}", key.expose_secret())).into());
+        }
         Ok(Reply {
             turn: AssistantTurn(serde_json::Value::Null),
             text: r#"{"candidates":[],"verdicts":[],"comments":[],"lessons":[]}"#.to_owned(),
@@ -292,6 +299,18 @@ impl AiProvider for Model {
             usage: Default::default(),
             model: "model-served".to_owned(),
             fell_back: false,
+        })
+    }
+}
+
+struct Providers {
+    echoes_the_key: bool,
+}
+
+impl AiProviders for Providers {
+    fn for_kind(&self, _kind: ProviderKind) -> Arc<dyn AiProvider> {
+        Arc::new(Model {
+            echoes_the_key: self.echoes_the_key,
         })
     }
 }
@@ -315,6 +334,7 @@ struct App {
     store: Arc<SqliteStore>,
     github: Arc<GitHub>,
     state: Arc<ScanState>,
+    echoes_the_key: bool,
     _data: TempDir,
 }
 
@@ -328,6 +348,7 @@ impl App {
             store: Arc::new(store),
             github: Arc::new(GitHub::default()),
             state: Arc::new(ScanState::default()),
+            echoes_the_key: false,
             _data: data,
         }
     }
@@ -354,6 +375,17 @@ impl App {
         tx.commit().await.unwrap();
     }
 
+    async fn choose(&self, provider: ProviderKind) {
+        let mut settings = Settings::new("model", 1_000, 20).unwrap();
+        settings.provider = provider;
+        let mut tx = self.store.begin().await.unwrap();
+        self.store
+            .save_settings(tx.as_mut(), &settings)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
     fn scanner(&self) -> Scan {
         Scan {
             transactor: self.store.clone(),
@@ -367,7 +399,9 @@ impl App {
                 secrets: Arc::new(Secrets),
                 host: self.github.clone(),
                 reader: Arc::new(Reader),
-                provider: Arc::new(Model),
+                providers: Arc::new(Providers {
+                    echoes_the_key: self.echoes_the_key,
+                }),
             },
             state: self.state.clone(),
         }
@@ -388,7 +422,9 @@ impl App {
                 secrets: Arc::new(Secrets),
                 host: self.github.clone(),
                 reader: Arc::new(Reader),
-                provider: Arc::new(Model),
+                providers: Arc::new(Providers {
+                    echoes_the_key: self.echoes_the_key,
+                }),
             },
             post_review: PostReview {
                 transactor: self.store.clone(),
@@ -692,6 +728,27 @@ async fn one_repository_failing_does_not_stop_the_others_and_its_error_hides_the
     app.scan().await;
 
     assert_eq!(app.status(Utc::now()).await[0].error, None);
+}
+
+#[tokio::test]
+async fn a_failing_provider_call_leaves_neither_its_key_nor_the_github_token_in_the_status() {
+    for provider in ProviderKind::ALL {
+        let mut app = App::new().await;
+        app.echoes_the_key = true;
+        app.choose(provider).await;
+        let repository = app.watch("api", false).await;
+
+        app.scan().await;
+
+        let status = app.status(Utc::now()).await;
+        assert_eq!(status[0].repository_id, repository);
+        let error = status[0].error.clone().unwrap();
+        assert!(error.contains("bad key [token]"), "{provider:?}: {error}");
+        assert!(
+            !error.contains(&secret(SecretKind::AiKey(provider))),
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test]

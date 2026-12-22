@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
-use pr_reviewer_core::platform::port::ai_provider::AiProvider;
+use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::code_reader::CodeReader;
 use pr_reviewer_core::platform::port::lesson_store::LessonStore;
@@ -24,7 +24,7 @@ use super::response::{ReviewResponse, ScanStatusResponse};
 const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub struct ScanPorts {
-    pub ai: Arc<dyn AiProvider>,
+    pub providers: Arc<dyn AiProviders>,
     pub host: Arc<dyn CodeHost>,
     pub secrets: Arc<dyn SecretStore>,
     pub reader: Arc<dyn CodeReader>,
@@ -45,7 +45,7 @@ pub struct ScanFlows {
 impl ScanFlows {
     pub fn new(ports: ScanPorts) -> Self {
         let ScanPorts {
-            ai,
+            providers,
             host,
             secrets,
             reader,
@@ -71,7 +71,7 @@ impl ScanFlows {
                     secrets: secrets.clone(),
                     host: host.clone(),
                     reader: reader.clone(),
-                    provider: ai.clone(),
+                    providers: providers.clone(),
                 },
                 state: state.clone(),
             },
@@ -85,7 +85,7 @@ impl ScanFlows {
                     secrets: secrets.clone(),
                     host: host.clone(),
                     reader,
-                    provider: ai,
+                    providers,
                 },
                 post_review: PostReview {
                     transactor: transactor.clone(),
