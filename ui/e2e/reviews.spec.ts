@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { capture, inTurn, mockIpc, type IpcResponses } from './support/evidence';
+import { capture, inTurn, mockIpc, pending, rejects, type IpcResponses } from './support/evidence';
+import { filterByStatus, hoursAgo } from './support/reviews';
 import { emptySettings } from './support/settings';
 
 const review = {
@@ -7,6 +8,8 @@ const review = {
   number: 7,
   title: 'Cache the session',
   headSha: '0123456789abcdef0123456789abcdef01234567',
+  createdAt: hoursAgo(3),
+  repository: 'acme/web',
   status: 'draft',
   reason: null,
   summary: 'One problem in session handling.',
@@ -50,7 +53,93 @@ test('a new install has no review', async ({ page: browser }) => {
   await open(browser);
 
   await expect(browser.getByText('No review yet.')).toBeVisible();
+  await expect(browser.getByText(/Watch a repository in Settings/)).toBeVisible();
   await capture(browser, 'reviews-empty');
+});
+
+const queue = [
+  review,
+  {
+    ...review,
+    id: 'r8',
+    number: 8,
+    title: 'Retry the upload',
+    status: 'posted',
+    createdAt: hoursAgo(30),
+    repository: 'acme/api',
+  },
+  {
+    ...review,
+    id: 'r9',
+    number: 9,
+    title: 'Name the timeout',
+    status: 'failed',
+    reason: 'the AI provider rejected the key',
+    createdAt: hoursAgo(1),
+  },
+  {
+    ...review,
+    id: 'r10',
+    number: 10,
+    title: 'Rename the flag',
+    status: 'draft',
+    createdAt: hoursAgo(52),
+    repository: 'acme/api',
+  },
+];
+
+test('the list shows chips, repository, number, age and a count', async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1000, height: 1000 });
+  await mockIpc(browser, emptySettings);
+  await filterByStatus(browser, queue);
+  await browser.goto('/');
+
+  await expect(browser.getByText('4 reviews')).toBeVisible();
+  await expect(browser.getByText('acme/api').first()).toBeVisible();
+  await expect(browser.getByText('3 hours ago')).toBeVisible();
+  await browser
+    .getByRole('heading', { name: 'Reviews' })
+    .evaluate((element) => element.scrollIntoView({ block: 'start' }));
+  await capture(browser, 'reviews-list');
+});
+
+test('choosing a status narrows the list and the count', async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1000, height: 1000 });
+  await mockIpc(browser, emptySettings);
+  await filterByStatus(browser, queue);
+  await browser.goto('/');
+
+  await browser.getByRole('combobox', { name: 'Status' }).selectOption('draft');
+
+  await expect(browser.getByText('2 reviews (draft)')).toBeVisible();
+  await expect(browser.getByRole('article')).toHaveCount(2);
+  await expect(browser.getByText('#9 Name the timeout')).toHaveCount(0);
+  await browser
+    .getByRole('heading', { name: 'Reviews' })
+    .evaluate((element) => element.scrollIntoView({ block: 'start' }));
+  await capture(browser, 'reviews-filtered');
+});
+
+test('a slow list shows a skeleton', async ({ page: browser }) => {
+  await mockIpc(browser, { ...emptySettings, list_reviews: pending });
+  await browser.goto('/');
+
+  await expect(browser.getByText('Loading reviews…')).toBeAttached();
+  await capture(browser, 'reviews-loading');
+});
+
+test('a refused list shows the reason and Try again', async ({ page: browser }) => {
+  await open(browser, {
+    list_reviews: inTurn(rejects('the database is locked'), page([review])),
+  });
+
+  await expect(
+    browser.getByRole('alert').filter({ hasText: 'the database is locked' }),
+  ).toBeVisible();
+  await capture(browser, 'reviews-error');
+  await browser.getByRole('button', { name: 'Try again' }).click();
+
+  await expect(browser.getByRole('article')).toHaveCount(1);
 });
 
 test('a failed review says why', async ({ page: browser }) => {

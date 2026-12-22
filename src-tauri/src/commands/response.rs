@@ -5,6 +5,7 @@ use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{Review, ReviewStatus};
 use pr_reviewer_core::domain::review_step::{ReviewStep, StepPage};
+use pr_reviewer_core::usecase::reviews::ListedReview;
 use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
 use pr_reviewer_core::usecase::settings::{ProviderOption, SavedTokens};
 use serde::{Deserialize, Serialize};
@@ -97,7 +98,7 @@ impl From<Repository> for RepositoryResponse {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StatusResponse {
     Queued,
@@ -119,6 +120,37 @@ impl From<ReviewStatus> for StatusResponse {
             ReviewStatus::Posted => Self::Posted,
             ReviewStatus::Stale => Self::Stale,
             ReviewStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<StatusResponse> for ReviewStatus {
+    fn from(status: StatusResponse) -> Self {
+        match status {
+            StatusResponse::Queued => Self::Queued,
+            StatusResponse::Running => Self::Running,
+            StatusResponse::Draft => Self::Draft,
+            StatusResponse::Posting => Self::Posting,
+            StatusResponse::Posted => Self::Posted,
+            StatusResponse::Stale => Self::Stale,
+            StatusResponse::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedReviewResponse {
+    #[serde(flatten)]
+    review: ReviewResponse,
+    repository: String,
+}
+
+impl From<ListedReview> for ListedReviewResponse {
+    fn from(listed: ListedReview) -> Self {
+        Self {
+            review: listed.review.into(),
+            repository: listed.repository,
         }
     }
 }

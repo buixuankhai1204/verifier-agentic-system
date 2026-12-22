@@ -171,7 +171,7 @@ pub(super) async fn list_with_status(
         .fetch_one(&mut *connection)
         .await?;
     let items = sqlx::query(
-        "SELECT * FROM reviews WHERE status = ? ORDER BY created_at, id LIMIT ? OFFSET ?",
+        "SELECT * FROM reviews WHERE status = ? ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
     )
     .bind(status_name(status))
     .bind(i64::from(page.per_page()))

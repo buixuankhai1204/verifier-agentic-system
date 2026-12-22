@@ -121,11 +121,12 @@ impl Drafted {
             transactor: self.store.clone(),
             store: self.store.clone(),
         };
-        flow.run(PageRequest::new(1, 10))
+        flow.run(None, PageRequest::new(1, 10))
             .await
             .unwrap()
             .items
             .remove(0)
+            .review
     }
 
     async fn bodies(&self) -> Vec<String> {
@@ -242,4 +243,95 @@ async fn the_findings_of_an_unknown_review_are_refused() {
     let page = flow.run(Uuid::new_v4(), PageRequest::new(1, 10)).await;
 
     assert_eq!(page, Err(ReviewsError::UnknownReview));
+}
+
+async fn mixed_reviews() -> (Arc<SqliteStore>, TempDir) {
+    let data = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::open(&data.path().join("app.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let repository = Repository::watch(Uuid::new_v4(), "acme".to_owned(), "widgets".to_owned());
+    let mut tx = store.begin().await.unwrap();
+    store
+        .insert_repository(&mut *tx, &repository)
+        .await
+        .unwrap();
+    for number in 1..=5_u64 {
+        let new = NewReview {
+            id: Uuid::new_v4(),
+            repository_id: repository.id,
+            number,
+            title: format!("Change {number}"),
+            head_sha: format!("{number:040x}"),
+            created_at: Utc::now() + chrono::Duration::seconds(number as i64),
+        };
+        store.insert_review(&mut *tx, &new).await.unwrap();
+        if number % 2 == 0 {
+            let mut review = Review::queued(new);
+            review.start().unwrap();
+            store.update_review(&mut *tx, &review).await.unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+    (store, data)
+}
+
+fn listing(store: &Arc<SqliteStore>) -> ListReviews {
+    ListReviews {
+        transactor: store.clone(),
+        store: store.clone(),
+    }
+}
+
+#[tokio::test]
+async fn a_status_filter_returns_only_that_status_across_pages() {
+    let (store, _data) = mixed_reviews().await;
+    let flow = listing(&store);
+
+    let first = flow
+        .run(Some(ReviewStatus::Running), PageRequest::new(1, 1))
+        .await
+        .unwrap();
+    let second = flow
+        .run(Some(ReviewStatus::Running), PageRequest::new(2, 1))
+        .await
+        .unwrap();
+    let queued = flow
+        .run(Some(ReviewStatus::Queued), PageRequest::new(1, 10))
+        .await
+        .unwrap();
+
+    let numbers = |page: &pr_reviewer_core::domain::pagination::Page<_>| -> Vec<u64> {
+        page.items
+            .iter()
+            .map(
+                |listed: &pr_reviewer_core::usecase::reviews::ListedReview| {
+                    listed.review.state().number
+                },
+            )
+            .collect()
+    };
+    assert_eq!((first.total, second.total, queued.total), (2, 2, 3));
+    assert_eq!(numbers(&first), [4]);
+    assert_eq!(numbers(&second), [2]);
+    assert_eq!(numbers(&queued), [5, 3, 1]);
+}
+
+#[tokio::test]
+async fn no_status_filter_returns_every_review_with_its_repository_name() {
+    let (store, _data) = mixed_reviews().await;
+
+    let all = listing(&store)
+        .run(None, PageRequest::new(1, 10))
+        .await
+        .unwrap();
+
+    assert_eq!(all.total, 5);
+    assert!(
+        all.items
+            .iter()
+            .all(|listed| listed.repository == "acme/widgets")
+    );
 }

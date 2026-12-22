@@ -12,7 +12,10 @@ use pr_reviewer_core::usecase::reviews::{
 use tauri::State;
 use uuid::Uuid;
 
-use super::response::{FindingResponse, PageResponse, ReviewResponse, StepPageResponse};
+use super::response::{
+    FindingResponse, ListedReviewResponse, PageResponse, ReviewResponse, StatusResponse,
+    StepPageResponse,
+};
 
 pub struct ReviewFlows {
     list_reviews: ListReviews,
@@ -78,10 +81,11 @@ pub async fn list_reviews(
     flows: State<'_, ReviewFlows>,
     page: u32,
     per_page: Option<u32>,
-) -> Reply<PageResponse<ReviewResponse>> {
+    status: Option<StatusResponse>,
+) -> Reply<PageResponse<ListedReviewResponse>> {
     let reviews = flows
         .list_reviews
-        .run(request(page, per_page))
+        .run(status.map(Into::into), request(page, per_page))
         .await
         .map_err(reason)?;
     Ok(reviews.into())
