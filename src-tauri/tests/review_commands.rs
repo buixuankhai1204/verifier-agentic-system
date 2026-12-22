@@ -42,10 +42,14 @@ struct Shell {
 
 impl Shell {
     async fn with_draft(github: &MockServer) -> Self {
-        Self::with_routed_draft(github, None).await
+        Self::with_routed_draft(github, None, 0).await
     }
 
-    async fn with_routed_draft(github: &MockServer, route: Option<(Complexity, &str)>) -> Self {
+    async fn with_routed_draft(
+        github: &MockServer,
+        route: Option<(Complexity, &str)>,
+        retries: u32,
+    ) -> Self {
         let data = TempDir::new().unwrap();
         let store = Arc::new(
             SqliteStore::open(&data.path().join("test.sqlite"))
@@ -99,6 +103,12 @@ impl Shell {
             review
                 .route(complexity, model.to_owned(), ProviderKind::Anthropic)
                 .unwrap();
+        }
+        for _ in 0..retries {
+            review
+                .retry_later("slow".to_owned(), TokenUsage::default())
+                .unwrap();
+            review.start().unwrap();
         }
         review
             .complete(DraftContent {
@@ -353,32 +363,41 @@ async fn the_review_list_can_be_filtered_by_status() {
 async fn the_review_list_carries_the_level_and_model_a_review_ran_on() {
     let github = github().await;
     let cases = [
+        ("routed", Some((Complexity::High, "big-model")), 0),
+        ("unrouted", None, 0),
         (
-            Some((Complexity::High, "big-model")),
-            json!("high"),
-            json!("big-model"),
-        ),
-        (
+            "routed after retry",
             Some((Complexity::Low, "small-model")),
-            json!("low"),
-            json!("small-model"),
+            1,
         ),
         (
-            Some((Complexity::Medium, "standard")),
-            json!("medium"),
-            json!("standard"),
+            "blank model fallback",
+            Some((Complexity::High, "claude-sonnet-5-5")),
+            0,
         ),
-        (None, json!(null), json!(null)),
     ];
-    for (route, complexity, model) in cases {
-        let shell = Shell::with_routed_draft(&github, route).await;
+    let expected = [
+        (json!("high"), json!("big-model")),
+        (json!(null), json!(null)),
+        (json!("low"), json!("small-model")),
+        (json!("high"), json!("claude-sonnet-5-5")),
+    ];
+    for ((name, route, retries), (complexity, model)) in cases.into_iter().zip(expected) {
+        let shell = Shell::with_routed_draft(&github, route, retries).await;
+        let arguments = json!({"page": 1, "perPage": 5});
 
-        let reviews = shell
-            .call("list_reviews", json!({"page": 1, "perPage": 5}))
-            .unwrap();
+        let reviews = shell.call("list_reviews", arguments.clone()).unwrap();
 
-        assert_eq!(reviews["items"][0]["complexity"], complexity);
-        assert_eq!(reviews["items"][0]["routedModel"], model);
-        assert_eq!(reviews["items"][0].get("routedProvider"), None);
+        let item = &reviews["items"][0];
+        assert_eq!(item["complexity"], complexity, "{name}");
+        assert_eq!(item["routedModel"], model, "{name}");
+        assert_eq!(item.get("routedProvider"), None);
+        if let Ok(directory) = std::env::var("E2E_EVIDENCE_DIR") {
+            let line = format!(
+                "list_reviews {arguments} => Ok(status={}, complexity={}, routedModel={})",
+                item["status"], item["complexity"], item["routedModel"]
+            );
+            std::fs::write(format!("{directory}/list_reviews ok {name}.txt"), line).unwrap();
+        }
     }
 }

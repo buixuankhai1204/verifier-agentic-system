@@ -157,14 +157,6 @@ impl Review {
         Ok(())
     }
 
-    pub fn clear_route(&mut self) -> Result<(), IllegalTransition> {
-        self.require_running()?;
-        self.0.complexity = None;
-        self.0.routed_model = None;
-        self.0.routed_provider = None;
-        Ok(())
-    }
-
     pub fn route_for(&self, provider: ProviderKind) -> Option<(Complexity, &str)> {
         match (
             &self.0.complexity,
@@ -430,23 +422,6 @@ mod tests {
             review
                 .route(Complexity::Low, "small".to_owned(), ProviderKind::Gemini)
                 .is_err()
-        );
-        assert!(review.clear_route().is_err());
-    }
-
-    #[test]
-    fn clearing_a_route_forgets_level_model_and_provider() {
-        let mut review = review_in(Running);
-        review
-            .route(Complexity::Low, "small".to_owned(), ProviderKind::Gemini)
-            .unwrap();
-
-        review.clear_route().unwrap();
-
-        let state = review.state();
-        assert_eq!(
-            (state.complexity, &state.routed_model, state.routed_provider),
-            (None, &None, None)
         );
     }
 }

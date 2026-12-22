@@ -238,7 +238,7 @@ impl RunReview {
             )));
         }
 
-        let model = self.model_for(job, &files).await?;
+        let model = self.choose_and_store_model(job, &files).await?;
 
         let discussion = inline
             .into_iter()
@@ -311,18 +311,19 @@ impl RunReview {
         })
     }
 
-    async fn model_for(&self, job: &Job, files: &[ChangedFile]) -> Result<String, Failure> {
+    async fn choose_and_store_model(
+        &self,
+        job: &Job,
+        files: &[ChangedFile],
+    ) -> Result<String, Failure> {
         let settings = &job.settings;
+        if !settings.smart_routing {
+            return Ok(settings.model.clone());
+        }
         if let Some((_, model)) = job.review.route_for(settings.provider) {
             return Ok(model.to_owned());
         }
         let id = job.review.state().id;
-        if !settings.smart_routing {
-            if job.review.state().complexity.is_some() {
-                self.change_review(id, Review::clear_route).await?;
-            }
-            return Ok(settings.model.clone());
-        }
         let changes: Vec<FileChange<'_>> = files
             .iter()
             .map(|file| FileChange {
@@ -1850,19 +1851,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switching_routing_off_does_not_leave_a_level_of_another_provider_on_the_review() {
+    async fn with_routing_off_a_stored_route_of_the_same_provider_is_not_used() {
         let ran = run(World {
-            provider: ProviderKind::Gemini,
             smart_routing: false,
             stored_route: Some((Complexity::Low, "model-small", ProviderKind::Anthropic)),
             ..World::default()
         })
         .await;
 
-        let state = ran.review().state();
-        assert_eq!(state.complexity, None);
-        assert_eq!(state.routed_model, None);
+        assert!(!ran.models.is_empty());
         assert!(ran.models.iter().all(|asked| asked == "model-asked"));
+        assert_eq!(ran.saved.len(), 1);
     }
 
     #[tokio::test]
