@@ -29,7 +29,7 @@ The app is a scaffold: it opens an empty window and the modules are declared but
 Clean Architecture, dependencies pointing inward: `domain` (rules, no framework imports),
 `platform/port` (port traits, the transaction handle), `usecase` (one flow per type, owns the
 database transaction, no network or git call inside it), `adapter` (sqlite, keychain, github,
-gitmirror, anthropic). Only `src-tauri` wires adapters.
+gitmirror, anthropic, openai). Only `src-tauri` wires adapters.
 
 ## Conventions
 
