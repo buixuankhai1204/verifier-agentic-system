@@ -1,0 +1,32 @@
+.checklist {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.checklist h2 {
+  margin: 0;
+}
+
+.checklist ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checklist li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.checklist-done {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+.checklist-card {
+  margin-block-end: var(--space-4);
+}

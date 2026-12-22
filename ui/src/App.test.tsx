@@ -15,7 +15,7 @@ test('reviews is the default view and the navigation marks it as current', async
   );
   expect(within(nav).getByRole('button', { name: 'Settings' })).not.toHaveAttribute('aria-current');
   expect(await screen.findByRole('heading', { level: 2, name: 'Reviews' })).toBeInTheDocument();
-  expect(screen.queryByRole('heading', { level: 2, name: 'Tokens' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { level: 2, name: 'GitHub' })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { level: 2, name: 'Lessons' })).not.toBeInTheDocument();
 });
 
@@ -26,7 +26,7 @@ test('settings and lessons open from the navigation and mark the current view', 
 
   fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
   expect(await screen.findByText('No repository is watched yet.')).toBeInTheDocument();
-  for (const name of ['Tokens', 'Watched repositories', 'Review preferences']) {
+  for (const name of ['AI provider', 'GitHub', 'Watched repositories', 'Review preferences']) {
     expect(screen.getByRole('main')).toContainElement(
       screen.getByRole('heading', { level: 2, name }),
     );
@@ -52,10 +52,26 @@ test('a draft typed in settings survives a visit to lessons and back', async () 
   const nav = screen.getByRole('navigation', { name: 'Views' });
 
   fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
-  fireEvent.change(await screen.findByLabelText('AI key'), { target: { value: 'draft-key' } });
+  fireEvent.change(await screen.findByLabelText('GitHub token'), {
+    target: { value: 'draft-token' },
+  });
   fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
-  expect(screen.getByLabelText('AI key')).not.toBeVisible();
+  expect(screen.getByLabelText('GitHub token')).not.toBeVisible();
   fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
 
-  expect(screen.getByLabelText('AI key')).toHaveValue('draft-key');
+  expect(screen.getByLabelText('GitHub token')).toHaveValue('draft-token');
+});
+
+test('a checklist link opens settings and focuses the field', async () => {
+  answer();
+  render(<App />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Add repository' }));
+
+  expect(screen.getByLabelText('Owner')).toHaveFocus();
+  expect(
+    within(screen.getByRole('navigation', { name: 'Views' })).getByRole('button', {
+      name: 'Settings',
+    }),
+  ).toHaveAttribute('aria-current', 'page');
 });

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type SyntheticEvent } from 'react';
 import { addRepository, listRepositories, updateRepository, type Repository } from './api';
+import { notifySetupChanged } from '../onboarding/setupChanged';
 import { done, failed, Status, type Outcome } from '../ui/Status';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { EmptyState } from '../ui/EmptyState';
@@ -87,6 +88,7 @@ function AddRepository({ added }: { added: () => void }) {
         ),
       );
       added();
+      notifySetupChanged();
     } catch (reason) {
       setOutcome(failed(reason));
     }
@@ -100,6 +102,7 @@ function AddRepository({ added }: { added: () => void }) {
         Owner
         <input
           ref={first}
+          data-setup="repository"
           required
           readOnly={busy}
           autoCapitalize="off"
@@ -126,7 +129,7 @@ function AddRepository({ added }: { added: () => void }) {
         />
       </label>
       <p id="code-leaves" className="note">
-        Watching a repository sends code from its pull requests to the AI provider (Anthropic).
+        Watching a repository sends code from its pull requests to the AI provider you chose.
       </p>
       <div className="actions">
         <button type="submit" disabled={busy} aria-describedby="code-leaves">

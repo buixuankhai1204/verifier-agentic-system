@@ -1,17 +1,19 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, test } from 'vitest';
+import { notifySetupChanged } from '../onboarding/setupChanged';
 import { PreferencesSection } from './PreferencesForm';
 import { answer, never, refuse } from './testing';
 
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save preferences' }));
 
-test('model, budget and daily limit are saved as entered', async () => {
+test('budget and daily limit are saved with the chosen provider and model', async () => {
   const calls = answer({ save_preferences: (args) => args });
   render(<PreferencesSection />);
   expect(screen.getByText('Loading preferences…')).toBeInTheDocument();
 
-  fireEvent.change(await screen.findByLabelText('Model'), { target: { value: 'm-2' } });
-  fireEvent.change(screen.getByLabelText('Token budget per review'), { target: { value: '10' } });
+  fireEvent.change(await screen.findByLabelText('Token budget per review'), {
+    target: { value: '10' },
+  });
   fireEvent.change(screen.getByLabelText('Reviews per repository per day'), {
     target: { value: '3' },
   });
@@ -20,10 +22,15 @@ test('model, budget and daily limit are saved as entered', async () => {
   expect(await screen.findByText('Preferences saved.')).toBeInTheDocument();
   expect(calls).toContainEqual({
     command: 'save_preferences',
-    args: { model: 'm-2', tokenBudget: 10, dailyReviewLimit: 3 },
+    args: {
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      tokenBudget: 10,
+      dailyReviewLimit: 3,
+    },
   });
 
-  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'm-3' } });
+  fireEvent.change(screen.getByLabelText('Token budget per review'), { target: { value: '11' } });
   expect(screen.queryByText('Preferences saved.')).not.toBeInTheDocument();
 });
 
@@ -40,19 +47,19 @@ test('a limit below one is not sent', async () => {
 });
 
 test('a refused save says why', async () => {
-  answer({ save_preferences: refuse('the model must be a model name without spaces') });
+  answer({ save_preferences: refuse('the daily review limit must be at least 1') });
   render(<PreferencesSection />);
-  await screen.findByLabelText('Model');
+  await screen.findByLabelText('Token budget per review');
 
   save();
 
-  expect(await screen.findByRole('alert')).toHaveTextContent('without spaces');
+  expect(await screen.findByRole('alert')).toHaveTextContent('at least 1');
 });
 
 test('a save in progress cannot be sent twice', async () => {
   const calls = answer({ save_preferences: never });
   render(<PreferencesSection />);
-  await screen.findByLabelText('Model');
+  await screen.findByLabelText('Token budget per review');
 
   save();
   save();
@@ -66,11 +73,34 @@ test('preferences that cannot be read can be tried again', async () => {
     preferences: () =>
       reads++ === 0
         ? Promise.reject('the database failed: busy')
-        : { model: 'm', tokenBudget: 1, dailyReviewLimit: 1 },
+        : { provider: 'openai', model: 'm', tokenBudget: 7, dailyReviewLimit: 1 },
   });
   render(<PreferencesSection />);
 
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
 
-  expect(await screen.findByLabelText('Model')).toHaveValue('m');
+  expect(await screen.findByLabelText('Token budget per review')).toHaveValue(7);
+});
+
+test('a provider saved elsewhere replaces the loaded preferences and keeps the budget', async () => {
+  let provider = 'anthropic';
+  const calls = answer({
+    preferences: () => ({ provider, model: 'm', tokenBudget: 5, dailyReviewLimit: 2 }),
+    save_preferences: (args) => args,
+  });
+  render(<PreferencesSection />);
+  await screen.findByLabelText('Token budget per review');
+
+  provider = 'openai';
+  notifySetupChanged();
+  await waitFor(() =>
+    expect(calls.filter((call) => call.command === 'preferences')).toHaveLength(2),
+  );
+  await waitFor(() => save());
+  await screen.findByText('Preferences saved.');
+
+  expect(calls).toContainEqual({
+    command: 'save_preferences',
+    args: { provider: 'openai', model: 'm', tokenBudget: 5, dailyReviewLimit: 2 },
+  });
 });

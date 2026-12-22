@@ -1,6 +1,6 @@
-import { useId, type InputHTMLAttributes } from 'react';
+import { useId, type ComponentProps } from 'react';
 
-type Props = InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string };
+type Props = ComponentProps<'input'> & { label: string; hint?: string };
 
 export function Field({ label, hint, ...rest }: Props) {
   const id = useId();

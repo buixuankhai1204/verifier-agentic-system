@@ -1,26 +1,32 @@
 import { useRef, useState, type SyntheticEvent } from 'react';
 import { preferences, savePreferences, type Preferences } from './api';
 import { done, failed, Status, type Outcome } from '../ui/Status';
+import { useSetupChanged } from '../onboarding/setupChanged';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { useLoaded } from '../ui/useLoaded';
 
 const LARGEST_LIMIT = 4_294_967_295;
 
 export function PreferencesSection() {
-  const { loaded, retry } = useLoaded(preferences);
+  const { loaded, reload, retry } = useLoaded(preferences);
+  useSetupChanged(reload);
 
   return (
     <section aria-labelledby="preferences-heading">
       <h2 id="preferences-heading">Review preferences</h2>
       {loaded.status === 'loading' ? <p>Loading preferences…</p> : null}
       {loaded.status === 'failed' ? <ErrorRetry reason={loaded.reason} retry={retry} /> : null}
-      {loaded.status === 'ready' ? <PreferencesForm initial={loaded.value} /> : null}
+      {loaded.status === 'ready' ? (
+        <PreferencesForm
+          key={`${loaded.value.provider}/${loaded.value.model}`}
+          initial={loaded.value}
+        />
+      ) : null}
     </section>
   );
 }
 
 const asText = (values: Preferences) => ({
-  model: values.model,
   tokenBudget: String(values.tokenBudget),
   dailyReviewLimit: String(values.dailyReviewLimit),
 });
@@ -29,7 +35,7 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
   const [edited, setEdited] = useState(() => asText(initial));
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>(null);
-  const model = useRef<HTMLInputElement>(null);
+  const budget = useRef<HTMLInputElement>(null);
 
   function edit(change: Partial<typeof edited>) {
     setEdited({ ...edited, ...change });
@@ -42,7 +48,7 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
     setOutcome(null);
     try {
       const saved = await savePreferences({
-        model: edited.model,
+        ...initial,
         tokenBudget: Number(edited.tokenBudget),
         dailyReviewLimit: Number(edited.dailyReviewLimit),
       });
@@ -52,25 +58,15 @@ function PreferencesForm({ initial }: { initial: Preferences }) {
       setOutcome(failed(reason));
     }
     setBusy(false);
-    model.current?.focus();
+    budget.current?.focus();
   }
 
   return (
     <form onSubmit={(event) => void submit(event)}>
       <label>
-        Model
-        <input
-          ref={model}
-          required
-          readOnly={busy}
-          spellCheck={false}
-          value={edited.model}
-          onChange={(event) => edit({ model: event.target.value })}
-        />
-      </label>
-      <label>
         Token budget per review
         <input
+          ref={budget}
           type="number"
           required
           min={1}

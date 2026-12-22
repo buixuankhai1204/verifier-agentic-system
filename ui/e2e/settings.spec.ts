@@ -23,9 +23,9 @@ async function open(page: Page, responses: IpcResponses = {}) {
 const toTop = (target: Locator) =>
   target.evaluate((element) => element.scrollIntoView({ block: 'start' }));
 
-async function enterKey(page: Page) {
-  await page.getByLabel('AI key').fill('typed-key');
-  await page.getByRole('button', { name: 'Save AI key' }).click();
+async function enterToken(page: Page) {
+  await page.getByLabel('GitHub token').fill('typed-token');
+  await page.getByRole('button', { name: 'Save GitHub token' }).click();
 }
 
 test('a new install has no token and no repository', async ({ page }) => {
@@ -36,22 +36,22 @@ test('a new install has no token and no repository', async ({ page }) => {
 });
 
 test('a rejected token shows why and nothing is saved', async ({ page }) => {
-  await open(page, { save_token: rejects('the AI provider rejected the key') });
+  await open(page, { save_token: rejects('GitHub rejected the token') });
 
-  await enterKey(page);
+  await enterToken(page);
 
-  await expect(page.getByRole('alert')).toHaveText('the AI provider rejected the key');
-  await expect(page.getByRole('button', { name: 'Delete AI key' })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveText('GitHub rejected the token');
+  await expect(page.getByRole('button', { name: 'Delete GitHub token' })).toHaveCount(0);
   await capture(page, 'settings-token-rejected');
 });
 
 test('an accepted token leaves the window and is marked saved', async ({ page }) => {
   await open(page, { save_token: null });
 
-  await enterKey(page);
+  await enterToken(page);
 
-  await expect(page.getByText('AI key saved.')).toBeVisible();
-  await expect(page.getByLabel('AI key')).toHaveValue('');
+  await expect(page.getByText('GitHub token saved.')).toBeVisible();
+  await expect(page.getByLabel('GitHub token')).toHaveValue('');
   await capture(page, 'settings-token-saved');
 });
 
@@ -78,7 +78,12 @@ test('an added repository is listed with the note about the AI provider', async 
 
 test('preferences are edited and saved', async ({ page }) => {
   await open(page, {
-    save_preferences: { model: 'claude-sonnet-5-5', tokenBudget: 800000, dailyReviewLimit: 5 },
+    save_preferences: {
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      tokenBudget: 800000,
+      dailyReviewLimit: 5,
+    },
   });
 
   await page.getByLabel('Token budget per review').fill('800000');

@@ -40,7 +40,7 @@ for (const scheme of ['light', 'dark'] as const) {
         'aria-current',
         'page',
       );
-      await expect(page.getByRole('heading', { level: 2, name: 'Tokens' })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: 'AI provider' })).toBeVisible();
     });
   });
 }

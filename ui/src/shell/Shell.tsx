@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Checklist, type SetupTarget } from '../onboarding/Checklist';
 import { LessonsScreen } from '../lessons/LessonsScreen';
 import { Reviews } from '../reviews/Reviews';
 import { SettingsScreen } from '../settings/SettingsScreen';
@@ -15,6 +16,18 @@ type ViewId = (typeof views)[number]['id'];
 export function Shell() {
   const [view, setView] = useState<ViewId>('reviews');
   const main = useRef<HTMLElement>(null);
+  const pending = useRef<SetupTarget | null>(null);
+
+  useEffect(() => {
+    if (pending.current === null) return;
+    document.querySelector<HTMLElement>(`[data-setup="${pending.current}"]`)?.focus();
+    pending.current = null;
+  });
+
+  function openSetup(next: SetupTarget) {
+    pending.current = next;
+    setView('settings');
+  }
 
   function open(next: ViewId) {
     setView(next);
@@ -43,6 +56,7 @@ export function Shell() {
         </nav>
       </header>
       <main ref={main} tabIndex={-1}>
+        <Checklist open={openSetup} />
         <div hidden={view !== 'reviews'}>
           <Reviews />
         </div>
