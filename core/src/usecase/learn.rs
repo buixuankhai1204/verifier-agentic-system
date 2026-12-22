@@ -13,10 +13,10 @@ use crate::domain::lesson::{
     Evidence, EvidenceSource, LESSON_TEXT_BYTES, Lesson, LessonStatus, path_glob,
 };
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
-use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::Review;
-use crate::platform::port::ai_provider::{AiProvider, ToolCall, ToolSpec};
+use crate::platform::port::ai_provider::{ToolCall, ToolSpec};
+use crate::platform::port::ai_providers::AiProviders;
 use crate::platform::port::code_host::{
     Account, CodeHost, CodeHostError, CommentKind, Commit, RepoName, ReviewComment,
 };
@@ -41,8 +41,20 @@ pub enum LearnError {
     UnknownRepository,
     #[error("no {0} is saved")]
     NoToken(&'static str),
+    #[error("no {0} key is saved")]
+    NoAiKey(&'static str),
+    #[error("the {name} key could not be read: {error}")]
+    AiKeyUnreadable {
+        name: &'static str,
+        error: SecretError,
+    },
     #[error(transparent)]
     Keychain(#[from] SecretError),
+    #[error("{name}: {error}")]
+    ProviderFailed {
+        name: &'static str,
+        error: AgentLoopError,
+    },
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -192,7 +204,7 @@ pub struct Learn {
     pub secrets: Arc<dyn SecretStore>,
     pub host: Arc<dyn CodeHost>,
     pub reader: Arc<dyn CodeReader>,
-    pub provider: Arc<dyn AiProvider>,
+    pub providers: Arc<dyn AiProviders>,
 }
 
 impl Learn {
@@ -221,12 +233,20 @@ impl Learn {
             .ok_or(LearnError::UnknownRepository)?;
         let settings = self.store.settings(&mut *tx).await?;
         tx.commit().await?;
+        let kind = settings.provider;
+        let ai_key = self
+            .secrets
+            .read(SecretKind::AiKey(kind))
+            .await
+            .map_err(|error| LearnError::AiKeyUnreadable {
+                name: kind.display_name(),
+                error,
+            })?
+            .ok_or(LearnError::NoAiKey(kind.display_name()))?;
         Ok(Job {
             repository,
             settings,
-            ai_key: self
-                .saved(SecretKind::AiKey(ProviderKind::Anthropic), "AI key")
-                .await?,
+            ai_key,
             token: self.saved(SecretKind::GithubToken, "GitHub token").await?,
             now,
         })
@@ -599,7 +619,7 @@ impl Learn {
         };
         let mut budget = TokenBudget::new(job.settings.token_budget);
         let mut report = RunReport::default();
-        let reply = AgentLoop::new(Arc::clone(&self.provider), 1)
+        let reply = AgentLoop::new(self.providers.for_kind(job.settings.provider), 1)
             .run(&job.ai_key, pass, &NoTools, &mut budget, &mut report)
             .await;
         tracing::info!(
@@ -607,6 +627,16 @@ impl Learn {
             tokens = budget.used().total(),
             "the learn pass ended"
         );
+        let reply = reply.map_err(|error| match error {
+            AgentLoopError::Provider(_)
+            | AgentLoopError::Refused(_)
+            | AgentLoopError::CutOff
+            | AgentLoopError::UnexpectedStop(_) => LearnError::ProviderFailed {
+                name: job.settings.provider.display_name(),
+                error,
+            },
+            other => LearnError::Agent(other),
+        });
         let proposals: Proposals = serde_json::from_str(&reply?)
             .map_err(|error| LearnError::InvalidOutput(error.to_string()))?;
         Ok(proposals.lessons)

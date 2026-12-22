@@ -184,10 +184,11 @@ impl Scan {
     }
 
     async fn hidden(&self, mut reason: String) -> String {
-        for kind in [
-            SecretKind::AiKey(ProviderKind::Anthropic),
-            SecretKind::GithubToken,
-        ] {
+        let kinds = ProviderKind::ALL
+            .into_iter()
+            .map(SecretKind::AiKey)
+            .chain([SecretKind::GithubToken]);
+        for kind in kinds {
             if let Ok(Some(secret)) = self.secrets.read(kind).await
                 && !secret.expose_secret().is_empty()
             {
