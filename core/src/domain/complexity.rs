@@ -2,17 +2,18 @@ const LOW_MAX_FILES: usize = 5;
 const LOW_MAX_LINES: usize = 150;
 const HIGH_MIN_FILES: usize = 25;
 const HIGH_MIN_LINES: usize = 800;
-const RISKY_SEGMENTS: [&str; 10] = [
+const RISKY_WORDS: [&str; 11] = [
     "migration",
+    "migrations",
     "auth",
     "security",
     "secret",
+    "secrets",
     "token",
+    "tokens",
     "permission",
+    "permissions",
     "crypto",
-    "password",
-    "credential",
-    "session",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,18 +84,15 @@ impl Complexity {
 fn changed_lines(patch: &str) -> usize {
     patch
         .lines()
-        .filter(|line| {
-            (line.starts_with('+') && !line.starts_with("+++"))
-                || (line.starts_with('-') && !line.starts_with("---"))
-        })
+        .skip_while(|line| !line.starts_with("@@"))
+        .filter(|line| line.starts_with('+') || line.starts_with('-'))
         .count()
 }
 
 fn is_risky(path: &str) -> bool {
-    let lowered = path.to_lowercase();
-    RISKY_SEGMENTS
-        .iter()
-        .any(|segment| lowered.contains(segment))
+    path.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| RISKY_WORDS.contains(&word))
 }
 
 #[cfg(test)]
@@ -104,7 +102,8 @@ mod tests {
     type OwnedFiles = Vec<(String, Option<usize>)>;
 
     fn patch(lines: usize) -> String {
-        (0..lines).map(|_| "+x\n").collect()
+        let body: String = (0..lines).map(|_| "+x\n").collect();
+        format!("@@ -0,0 +1 @@\n{body}")
     }
 
     fn rate(files: &[(&str, Option<usize>)]) -> Complexity {
@@ -180,14 +179,25 @@ mod tests {
     }
 
     #[test]
-    fn header_lines_and_context_are_not_counted() {
-        let p = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n context\n-old\n+new\n";
+    fn content_lines_starting_with_dashes_or_pluses_are_counted_and_context_is_not() {
+        let p = "@@ -1,3 +1,3 @@\n context\n--- x\n+++i;\n-old\n+new\n";
         let files = [FileChange {
             path: "x.rs",
             patch: Some(p),
         }];
-        assert_eq!(changed_lines(p), 2);
+        assert_eq!(changed_lines(p), 4);
         assert_eq!(Complexity::rate(&files), Complexity::Low);
+    }
+
+    #[test]
+    fn risky_words_match_whole_path_words_only() {
+        assert_eq!(rate(&[("docs/author.md", Some(1))]), Complexity::Low);
+        assert_eq!(rate(&[("src/tokenizer.rs", Some(1))]), Complexity::Low);
+        assert_eq!(
+            rate(&[("src/auth_service.rs", Some(1))]),
+            Complexity::Medium
+        );
+        assert_eq!(rate(&[("src/tokens/mod.rs", Some(1))]), Complexity::Medium);
     }
 
     #[test]
