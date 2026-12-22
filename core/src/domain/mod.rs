@@ -8,4 +8,5 @@ pub mod provider;
 pub mod related;
 pub mod repository;
 pub mod review;
+pub mod review_step;
 pub mod scoring;

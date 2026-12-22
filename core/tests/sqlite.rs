@@ -13,7 +13,9 @@ use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{
     Coverage, DraftContent, GithubIds, NewReview, Review, ReviewStatus, TokenUsage,
 };
+use pr_reviewer_core::domain::review_step::{NewStep, StepInsert, StepPage};
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
+use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
@@ -655,4 +657,192 @@ async fn an_unknown_provider_in_the_column_is_a_store_error_not_a_panic() {
     let loaded = store.settings(tx.as_mut()).await;
 
     assert!(matches!(loaded, Err(StoreError::Failed(message)) if message.contains("mystery")));
+}
+
+fn step(review: Uuid, tool: &str) -> NewStep {
+    NewStep {
+        id: Uuid::new_v4(),
+        review_id: review,
+        tool: tool.to_owned(),
+        target: format!("src/{tool}.rs"),
+        outcome: "ok".to_owned(),
+    }
+}
+
+async fn queued_review(store: &SqliteStore) -> Uuid {
+    let repository = watched(store).await;
+    let review = queued(&repository, 1, at(0));
+    add(store, &review).await;
+    review.id
+}
+
+async fn record(store: &SqliteStore, new: &NewStep) -> StepInsert {
+    let mut tx = store.begin().await.unwrap();
+    let inserted = store.insert_step(tx.as_mut(), new).await.unwrap();
+    tx.commit().await.unwrap();
+    inserted
+}
+
+async fn step_page(store: &SqliteStore, review: Uuid, page: PageRequest) -> StepPage {
+    let mut tx = store.begin().await.unwrap();
+    store.steps(tx.as_mut(), review, page).await.unwrap()
+}
+
+#[tokio::test]
+async fn steps_get_the_next_position_and_come_back_in_that_order_across_pages() {
+    let database = Database::new();
+    let store = database.open().await;
+    let review = queued_review(&store).await;
+    for tool in ["a", "b", "c"] {
+        record(&store, &step(review, tool)).await;
+    }
+
+    let first = step_page(&store, review, PageRequest::new(1, 2)).await;
+    let second = step_page(&store, review, PageRequest::new(2, 2)).await;
+
+    let tools: Vec<_> = first
+        .items
+        .iter()
+        .chain(&second.items)
+        .map(|s| (s.position, s.tool.as_str()))
+        .collect();
+    assert_eq!(tools, [(1, "a"), (2, "b"), (3, "c")]);
+    assert_eq!(first.total, 3);
+    assert!(!first.truncated);
+}
+
+#[tokio::test]
+async fn the_page_size_of_steps_is_clamped() {
+    let database = Database::new();
+    let store = database.open().await;
+    let review = queued_review(&store).await;
+
+    let page = step_page(&store, review, PageRequest::new(1, 100_000)).await;
+
+    assert_eq!(page.request.per_page(), 100);
+}
+
+#[tokio::test]
+async fn two_concurrent_inserts_for_one_review_get_distinct_positions() {
+    let database = Database::new();
+    let store = database.open().await;
+    let review = queued_review(&store).await;
+    let mut tasks = Vec::new();
+    for tool in ["a", "b", "c", "d"] {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            record(&store, &step(review, tool)).await
+        }));
+    }
+    let mut positions = Vec::new();
+    for task in tasks {
+        match task.await.unwrap() {
+            StepInsert::Stored { position } => positions.push(position),
+            StepInsert::Dropped => panic!("dropped"),
+        }
+    }
+    positions.sort();
+
+    assert_eq!(positions, [1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn the_501st_step_is_not_stored_and_the_page_says_so() {
+    let database = Database::new();
+    let store = database.open().await;
+    let review = queued_review(&store).await;
+    let mut tx = store.begin().await.unwrap();
+    for _ in 0..500 {
+        let inserted = store
+            .insert_step(tx.as_mut(), &step(review, "read"))
+            .await
+            .unwrap();
+        assert!(matches!(inserted, StepInsert::Stored { .. }));
+    }
+    let extra = store
+        .insert_step(tx.as_mut(), &step(review, "read"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let page = step_page(&store, review, PageRequest::new(1, 100)).await;
+
+    assert_eq!(extra, StepInsert::Dropped);
+    assert_eq!(page.total, 500);
+    assert!(page.truncated);
+}
+
+#[tokio::test]
+async fn exactly_500_steps_are_not_reported_as_truncated() {
+    let database = Database::new();
+    let store = database.open().await;
+    let review = queued_review(&store).await;
+    let mut tx = store.begin().await.unwrap();
+    for _ in 0..500 {
+        store
+            .insert_step(tx.as_mut(), &step(review, "read"))
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    assert!(
+        !step_page(&store, review, PageRequest::default())
+            .await
+            .truncated
+    );
+}
+
+#[tokio::test]
+async fn deleting_steps_in_a_transaction_clears_them_and_the_truncation_and_rolls_back_with_it() {
+    let database = Database::new();
+    let store = database.open().await;
+    let review = queued_review(&store).await;
+    let other = {
+        let repository = repository("octo", "other");
+        insert(&store, &repository).await.unwrap();
+        let other = queued(&repository, 2, at(1));
+        add(&store, &other).await;
+        other.id
+    };
+    let mut tx = store.begin().await.unwrap();
+    for _ in 0..501 {
+        store
+            .insert_step(tx.as_mut(), &step(review, "read"))
+            .await
+            .unwrap();
+    }
+    store
+        .insert_step(tx.as_mut(), &step(other, "read"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut abandoned = store.begin().await.unwrap();
+    store
+        .delete_steps(abandoned.as_mut(), review)
+        .await
+        .unwrap();
+    drop(abandoned);
+    assert_eq!(
+        step_page(&store, review, PageRequest::default())
+            .await
+            .total,
+        500
+    );
+
+    let mut tx = store.begin().await.unwrap();
+    store.delete_steps(tx.as_mut(), review).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let cleared = step_page(&store, review, PageRequest::default()).await;
+    assert_eq!((cleared.total, cleared.truncated), (0, false));
+    assert_eq!(
+        step_page(&store, other, PageRequest::default()).await.total,
+        1
+    );
+    assert_eq!(
+        record(&store, &step(review, "again")).await,
+        StepInsert::Stored { position: 1 }
+    );
 }
