@@ -18,8 +18,8 @@ x-rust: &rust
 
 x-ui: &ui
   build:
-    context: docker
-    dockerfile: ui.Dockerfile
+    context: .
+    dockerfile: docker/ui.Dockerfile
   working_dir: /work/ui
   volumes:
     - source:/work
@@ -81,7 +81,7 @@ services:
     volumes:
       - source:/work
       - ui-node-modules:/work/ui/node_modules
-      - ${E2E_EVIDENCE_HOST_DIR:?set by scripts/check-in-docker.sh}:/evidence
+      - ${E2E_EVIDENCE_HOST_DIR:?run through scripts/check-in-docker.sh}:/evidence
     command:
       - sh
       - -ec

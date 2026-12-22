@@ -120,17 +120,17 @@ scripts/check-in-docker.sh down
 ```
 
 The script always derives the project name from the worktree folder and a SHA-256 hash of its
-path. It copies the files git knows (tracked, plus new files that are not ignored) into a
-per-project volume, so containers never see ignored files such as `.env`, nor `.git`, and cannot
-change the working tree. Installs (`cargo fetch`, `npm ci --ignore-scripts`) run with network; the
+path. It copies the tracked files (their working-tree content, so edits are included) into a
+per-project volume, so containers never see ignored or untracked files such as `.env`, nor `.git`,
+and cannot change the working tree. A new file must be `git add`ed first (`git add -N` is enough).
+Only regular files are copied, and a tracked symlink stops the run. Installs (`cargo fetch`, `npm ci --ignore-scripts`) run with network; the
 checks themselves run with `network_mode: none`. `target`, the Cargo home and `ui/node_modules` are
 per-project volumes, and `down` removes them. Images are pinned by digest (Rust stable image and
-Node 24, with Playwright 1.66.1 Chromium); update the digests on purpose.
+Node 24, with the Chromium of the Playwright version in `ui/package-lock.json`); update the digests on purpose.
 
 `rust` runs `cargo fmt`, clippy and the tests of `pr-reviewer-core`, as the CI core job does. `ui`
 runs build, lint, format check, typecheck, unit tests and the Playwright e2e. The only writable host
-path is `evidence/` in the worktree (git-ignored), which receives the e2e screenshots;
-`E2E_EVIDENCE_HOST_DIR` may point elsewhere inside the worktree.
+path is `evidence/` in the worktree (git-ignored), which receives the e2e screenshots.
 
 What stays on the host: the app (`src-tauri`, which needs the desktop webview), its SQLite file and
 the keychain, so `cargo test --workspace` and `cargo tauri dev` still run on the host. No token is
