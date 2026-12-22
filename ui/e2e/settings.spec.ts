@@ -149,6 +149,89 @@ test('settings in light with a watched repository', async ({ page }) => {
   await capture(page, 'settings-light');
 });
 
+const scanning = { ...emptySettings.scan_status, scanning: true };
+
+const scanSection = (page: Page) => page.getByRole('region', { name: 'Scan now' });
+
+test('scan now is idle when nothing is scanning', async ({ page }) => {
+  await open(page);
+
+  await expect(scanSection(page).getByRole('button', { name: 'Scan now' })).toBeEnabled();
+  await toTop(scanSection(page));
+  await capture(page, 'settings-scan-idle');
+});
+
+test('a scan in progress disables the button and says scanning', async ({ page }) => {
+  await open(page, { scan_status: scanning });
+
+  await expect(scanSection(page).getByRole('button', { name: 'Scanning…' })).toBeDisabled();
+  await toTop(scanSection(page));
+  await capture(page, 'settings-scan-running');
+});
+
+test('a refused scan says why', async ({ page }) => {
+  await open(page, { scan_now: rejects('a scan is already running') });
+
+  await scanSection(page).getByRole('button', { name: 'Scan now' }).click();
+
+  await expect(scanSection(page).getByRole('alert')).toHaveText(
+    'Scan refused: a scan is already running',
+  );
+  await toTop(scanSection(page));
+  await capture(page, 'settings-scan-refused');
+});
+
+test('a failed scan says why', async ({ page }) => {
+  await open(page, { scan_now: rejects('the GitHub token could not be read: locked') });
+
+  await scanSection(page).getByRole('button', { name: 'Scan now' }).click();
+
+  await expect(scanSection(page).getByRole('alert')).toHaveText(
+    'Scan failed: the GitHub token could not be read: locked',
+  );
+  await toTop(scanSection(page));
+  await capture(page, 'settings-scan-failed');
+});
+
+test('an interval the core rejects shows its reason and keeps the form', async ({ page }) => {
+  await open(page, {
+    save_preferences: rejects('the scan interval must be between 1 and 1440 minutes'),
+  });
+  const interval = page.getByLabel('Minutes between scans');
+
+  await interval.fill('30');
+  await page.getByRole('button', { name: 'Save preferences' }).click();
+
+  await expect(page.getByRole('alert')).toHaveText(
+    'the scan interval must be between 1 and 1440 minutes',
+  );
+  await expect(interval).toHaveValue('30');
+  await toTop(interval);
+  await capture(page, 'settings-interval-invalid');
+});
+
+test('a scan state that cannot be read shows the error with a retry', async ({ page }) => {
+  await mockIpc(page, {
+    ...emptySettings,
+    scan_status: inTurn(
+      emptySettings.scan_status,
+      rejects('the database failed: busy'),
+      emptySettings.scan_status,
+    ),
+  });
+  await page.goto('/');
+  await page
+    .getByRole('navigation', { name: 'Views' })
+    .getByRole('button', { name: 'Settings' })
+    .click();
+
+  await expect(page.getByRole('alert')).toHaveText('the database failed: busy');
+  await toTop(page.getByRole('alert'));
+  await capture(page, 'settings-error');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(scanSection(page).getByRole('button', { name: 'Scan now' })).toBeEnabled();
+});
+
 for (const scheme of ['light', 'dark'] as const) {
   test.describe(`${scheme} at 900 px`, () => {
     test.use({ colorScheme: scheme, viewport: { width: 900, height: 700 } });
