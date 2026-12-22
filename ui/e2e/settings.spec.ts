@@ -142,8 +142,10 @@ test('settings in light with a watched repository', async ({ page }) => {
     list_repositories: { items: [watched], total: 1, page: 1, perPage: 20 },
   });
 
-  await expect(page.getByRole('form', { name: 'acme/web' })).toBeVisible();
-  await page.evaluate(() => window.scrollTo(0, 0));
+  const card = page.getByRole('form', { name: 'acme/web' });
+  await expect(card).toBeVisible();
+  await expect(card.getByText('Asks before posting')).toBeVisible();
+  await toTop(page.getByRole('heading', { name: 'Watched repositories' }));
   await capture(page, 'settings-light');
 });
 
