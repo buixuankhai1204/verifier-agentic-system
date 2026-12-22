@@ -6,7 +6,7 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
-| T1 | <imperative title> | <service> | migration | — | 1 | S | migration-reviewer | |
+| T1 | <imperative title> | <service> | migration | — | 1 | S | — | |
 | T2 | <imperative title> | <service> | endpoint | T1 | 2 | M | security-reviewer, concurrency-reviewer | |
 
 Kinds: `migration`, `feature`, `adapter`, `job`, `ui`, `infra`, `docs`.
