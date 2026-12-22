@@ -373,3 +373,56 @@ test('a slow answer for hidden details changes nothing', async () => {
   expect(screen.queryByText('src/first-step.rs')).not.toBeInTheDocument();
   expect(callsTo(calls, 'list_review_steps')).toHaveLength(1);
 });
+
+test('a review that stops running while a poll read is pending still gets its last steps', async () => {
+  let release: (value: unknown) => void = () => {};
+  let listed = 0;
+  let reads = 0;
+  const calls = answer({
+    list_reviews: () => page([review({ status: (listed += 1) === 1 ? 'running' : 'draft' })]),
+    list_findings: () => page([]),
+    list_review_steps: () => {
+      reads += 1;
+      if (reads === 2) {
+        return new Promise((resolve) => (release = resolve));
+      }
+      return stepPage(
+        Array.from({ length: reads === 1 ? 1 : 2 }, (_, at) =>
+          step({ id: `${at}`, position: at + 1, target: `file-${at}` }),
+        ),
+      );
+    },
+  });
+  render(<Reviews />);
+  await openDetails();
+  await screen.findByText('file-0');
+  await tick();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh reviews' }));
+  await screen.findByRole('button', { name: 'Post review' });
+  expect(callsTo(calls, 'list_review_steps')).toHaveLength(2);
+
+  await act(async () => release(stepPage([step({ id: '0', position: 1, target: 'file-0' })])));
+
+  expect(await screen.findByText('file-1')).toBeInTheDocument();
+  expect(callsTo(calls, 'list_review_steps')).toHaveLength(3);
+});
+
+test('a running review does not read its findings again on every poll tick', async () => {
+  const calls = answer({
+    list_reviews: () => page([review({ status: 'running' })]),
+    list_findings: () => page(three),
+    list_review_steps: () => stepPage([step()]),
+  });
+  render(<Reviews />);
+  await openDetails();
+  await screen.findByText('Never expired.');
+  fireEvent.click(screen.getByRole('button', { name: 'Nit (2)' }));
+
+  await tick();
+  await tick();
+  await tick();
+
+  expect(callsTo(calls, 'list_review_steps').length).toBeGreaterThan(3);
+  expect(callsTo(calls, 'list_findings')).toHaveLength(1);
+  expect(screen.getByText('Showing 2 of 3 comments')).toBeInTheDocument();
+});

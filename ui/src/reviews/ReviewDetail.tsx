@@ -13,7 +13,12 @@ export function ReviewDetail({ review, drafting, focusToggle, changed }: ReviewD
   return (
     <div className="details">
       {review.summary ? <p className="text">{review.summary}</p> : null}
-      <FindingsSection review={review} drafting={drafting} focusToggle={focusToggle} />
+      <FindingsSection
+        reviewId={review.id}
+        status={review.status}
+        drafting={drafting}
+        focusToggle={focusToggle}
+      />
       <Timeline reviewId={review.id} running={review.status === 'running'} changed={changed} />
       <Entries title="Files read" entries={review.filesRead} />
       <Entries title="Files skipped" entries={review.filesSkipped} />

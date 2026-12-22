@@ -1,24 +1,33 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { Skeleton } from '../ui/Skeleton';
 import { useLoaded } from '../ui/useLoaded';
-import { allFindings, type Finding, type Review, type Severity } from './api';
+import { allFindings, type Finding, type ReviewStatus, type Severity } from './api';
 import { Candidate, Comment, severityNames, type Drafting } from './Comment';
 
 export type DraftingContext = Omit<Drafting, 'focusComments'> | null;
 
 interface FindingsProps {
-  review: Review;
+  reviewId: string;
+  status: ReviewStatus;
   drafting: DraftingContext;
   focusToggle: () => void;
 }
 
 const severities = Object.keys(severityNames) as Severity[];
 
-export function FindingsSection({ review, drafting, focusToggle }: FindingsProps) {
-  const load = useCallback(() => allFindings(review.id), [review]);
-  const { loaded, retry } = useLoaded(load);
+export function FindingsSection({ reviewId, status, drafting, focusToggle }: FindingsProps) {
+  const load = useCallback(() => allFindings(reviewId), [reviewId]);
+  const { loaded, reload, retry } = useLoaded(load);
+  const seen = useRef(status);
+
+  useEffect(() => {
+    if (seen.current !== status) {
+      seen.current = status;
+      reload();
+    }
+  }, [status, reload]);
 
   if (loaded.status === 'loading') {
     return <Skeleton label="Loading comments…" />;

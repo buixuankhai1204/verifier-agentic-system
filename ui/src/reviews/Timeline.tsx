@@ -46,6 +46,8 @@ export function Timeline({ reviewId, running, changed }: TimelineProps) {
   const mounted = useRef(true);
   const loaded = useRef<Steps | null>(null);
   const wasRunning = useRef(false);
+  const finalPending = useRef(false);
+  const refreshing = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     mounted.current = true;
@@ -98,15 +100,26 @@ export function Timeline({ reviewId, running, changed }: TimelineProps) {
         }
       }
       busy.current = false;
+      if (finalPending.current && mounted.current) {
+        finalPending.current = false;
+        await refresh();
+        return;
+      }
       if (mounted.current) {
         changed();
       }
     }
 
+    refreshing.current = refresh;
+
     if (!running) {
       if (wasRunning.current) {
         wasRunning.current = false;
-        void refresh();
+        if (busy.current) {
+          finalPending.current = true;
+        } else {
+          void refresh();
+        }
       }
       return;
     }
@@ -137,6 +150,10 @@ export function Timeline({ reviewId, running, changed }: TimelineProps) {
       setMore({ status: 'failed', reason: String(reason) });
     } finally {
       busy.current = false;
+      if (finalPending.current && mounted.current) {
+        finalPending.current = false;
+        void refreshing.current();
+      }
     }
   }
 
