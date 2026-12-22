@@ -29,7 +29,7 @@ echo "compose project: $COMPOSE_PROJECT_NAME" >&2
 sync_source() {
   git ls-files -z --cached --others --exclude-standard \
     | while IFS= read -r -d '' file; do [ -e "$file" ] && printf '%s\0' "$file"; done \
-    | tar --null -T - -c -f - \
+    | COPYFILE_DISABLE=1 tar --null -T - -c -f - \
     | docker compose run --rm -T sync
 }
 
