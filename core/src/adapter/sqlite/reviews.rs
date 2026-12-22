@@ -5,7 +5,9 @@ use sqlx::{QueryBuilder, Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::integer;
+use crate::domain::complexity::Complexity;
 use crate::domain::pagination::{Page, PageRequest};
+use crate::domain::provider::ProviderKind;
 use crate::domain::review::{
     Coverage, GithubIds, NewReview, Review, ReviewState, ReviewStatus, TokenUsage,
 };
@@ -69,7 +71,7 @@ pub(super) async fn update(
     let updated = sqlx::query(
         "UPDATE reviews SET status = ?, attempts = ?, reason = ?, summary = ?, coverage = ?, \
          input_tokens = ?, output_tokens = ?, served_models = ?, github_review_id = ?, \
-         github_comment_ids = ? WHERE id = ?",
+         github_comment_ids = ?, complexity = ?, routed_model = ?, routed_provider = ? WHERE id = ?",
     )
     .bind(status_name(state.status))
     .bind(state.attempts)
@@ -81,6 +83,9 @@ pub(super) async fn update(
     .bind(encode(&state.served_models)?)
     .bind(review_id)
     .bind(comment_ids)
+    .bind(state.complexity.map(Complexity::id))
+    .bind(state.routed_model.as_deref())
+    .bind(state.routed_provider.map(ProviderKind::id))
     .bind(state.id)
     .execute(connection)
     .await?;
@@ -198,6 +203,20 @@ pub(super) fn read(row: &SqliteRow) -> Result<Review, StoreError> {
         }),
         None => None,
     };
+    let complexity = row
+        .try_get::<Option<String>, _>("complexity")?
+        .map(|id| {
+            Complexity::parse(&id)
+                .ok_or_else(|| StoreError::Failed(format!("unknown complexity {id:?}")))
+        })
+        .transpose()?;
+    let routed_provider = row
+        .try_get::<Option<String>, _>("routed_provider")?
+        .map(|id| {
+            ProviderKind::parse(&id)
+                .ok_or_else(|| StoreError::Failed(format!("unknown provider {id:?}")))
+        })
+        .transpose()?;
     Ok(Review::restore(ReviewState {
         id: row.try_get("id")?,
         repository_id: row.try_get("repository_id")?,
@@ -216,6 +235,9 @@ pub(super) fn read(row: &SqliteRow) -> Result<Review, StoreError> {
         },
         served_models: decode(&served_models)?,
         github,
+        complexity,
+        routed_model: row.try_get("routed_model")?,
+        routed_provider,
     }))
 }
 

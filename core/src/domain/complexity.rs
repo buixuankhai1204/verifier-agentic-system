@@ -15,7 +15,7 @@ const RISKY_SEGMENTS: [&str; 10] = [
     "session",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Complexity {
     Low,
     Medium,
@@ -29,6 +29,20 @@ pub struct FileChange<'a> {
 }
 
 impl Complexity {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        [Self::Low, Self::Medium, Self::High]
+            .into_iter()
+            .find(|level| level.id() == id)
+    }
+
     pub fn rate(files: &[FileChange<'_>]) -> Complexity {
         let changed_lines: usize = files
             .iter()
@@ -43,7 +57,11 @@ impl Complexity {
             Complexity::Medium
         };
         let base = if missing_patch {
-            by_size.max(Complexity::Medium)
+            if by_size == Complexity::Low {
+                Complexity::Medium
+            } else {
+                by_size
+            }
         } else {
             by_size
         };
@@ -191,5 +209,13 @@ mod tests {
         assert_eq!(first, Complexity::Medium);
         assert_eq!(Complexity::rate(&forward), first);
         assert_eq!(Complexity::rate(&backward), first);
+    }
+
+    #[test]
+    fn every_level_parses_back_from_its_id() {
+        for level in [Complexity::Low, Complexity::Medium, Complexity::High] {
+            assert_eq!(Complexity::parse(level.id()), Some(level));
+        }
+        assert_eq!(Complexity::parse("extreme"), None);
     }
 }

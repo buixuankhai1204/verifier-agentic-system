@@ -1,6 +1,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::complexity::Complexity;
+use super::provider::ProviderKind;
+
 pub const MAX_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +81,9 @@ pub struct ReviewState {
     pub usage: TokenUsage,
     pub served_models: Vec<String>,
     pub github: Option<GithubIds>,
+    pub complexity: Option<Complexity>,
+    pub routed_model: Option<String>,
+    pub routed_provider: Option<ProviderKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -111,6 +117,9 @@ impl Review {
             usage: TokenUsage::default(),
             served_models: Vec::new(),
             github: None,
+            complexity: None,
+            routed_model: None,
+            routed_provider: None,
         })
     }
 

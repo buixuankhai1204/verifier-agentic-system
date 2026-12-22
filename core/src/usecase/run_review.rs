@@ -1020,6 +1020,7 @@ mod tests {
                 model: "model-asked".to_owned(),
                 token_budget: budget,
                 daily_review_limit: 20,
+                ..Settings::default()
             })
         });
         let kept = Arc::clone(&saved);

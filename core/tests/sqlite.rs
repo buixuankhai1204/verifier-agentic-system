@@ -4,6 +4,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, Verdict,
 };
@@ -11,7 +12,7 @@ use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{
-    Coverage, DraftContent, GithubIds, NewReview, Review, ReviewStatus, TokenUsage,
+    Coverage, DraftContent, GithubIds, NewReview, Review, ReviewState, ReviewStatus, TokenUsage,
 };
 use pr_reviewer_core::domain::review_step::{NewStep, StepInsert, StepPage};
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
@@ -99,6 +100,11 @@ async fn settings_are_the_defaults_until_saved_and_then_survive_a_reopen() {
             model: model.to_owned(),
             token_budget: 7,
             daily_review_limit: 3,
+            scan_interval_minutes: 15,
+            auto_scan: false,
+            smart_routing: true,
+            model_low: "small".to_owned(),
+            model_high: "large".to_owned(),
         };
         store.save_settings(tx.as_mut(), &settings).await.unwrap();
     }
@@ -114,6 +120,11 @@ async fn settings_are_the_defaults_until_saved_and_then_survive_a_reopen() {
             model: "second".to_owned(),
             token_budget: 7,
             daily_review_limit: 3,
+            scan_interval_minutes: 15,
+            auto_scan: false,
+            smart_routing: true,
+            model_low: "small".to_owned(),
+            model_high: "large".to_owned(),
         }
     );
 }
@@ -587,11 +598,17 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
 const PROVIDER_MIGRATION: i64 = 20_261_223_000_000;
 
 async fn database_from_before_providers(database: &Database) {
+    database_before(database, PROVIDER_MIGRATION).await;
+}
+
+const SCAN_ROUTING_MIGRATION: i64 = 20_261_225_000_000;
+
+async fn database_before(database: &Database, version: i64) {
     let mut migrator = sqlx::migrate!("../core/migrations");
     migrator.migrations = migrator
         .migrations
         .iter()
-        .filter(|migration| migration.version < PROVIDER_MIGRATION)
+        .filter(|migration| migration.version < version)
         .cloned()
         .collect::<Vec<_>>()
         .into();
@@ -845,4 +862,86 @@ async fn deleting_steps_in_a_transaction_clears_them_and_the_truncation_and_roll
         record(&store, &step(review, "again")).await,
         StepInsert::Stored { position: 1 }
     );
+}
+
+#[tokio::test]
+async fn an_install_from_before_scan_control_scans_every_five_minutes_and_has_no_routing() {
+    let database = Database::new();
+    database_before(&database, SCAN_ROUTING_MIGRATION).await;
+    let mut old = raw(&database.path()).await;
+    let id = Uuid::new_v4();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut old)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO reviews (id, repository_id, number, title, head_sha, created_at, status, \
+         attempts, summary, coverage, input_tokens, output_tokens, served_models) \
+         VALUES (?, ?, 1, 't', 'sha', '2026-12-21T00:00:00Z', 'draft', 0, '', '{}', 0, 0, '[]')",
+    )
+    .bind(id)
+    .bind(Uuid::new_v4())
+    .execute(&mut old)
+    .await
+    .unwrap();
+    old.close().await.unwrap();
+    let store = database.open().await;
+    let review = stored(&store, id).await.unwrap();
+    assert_eq!(review.state().complexity, None);
+    assert_eq!(review.state().routed_model, None);
+    assert_eq!(review.state().routed_provider, None);
+    let mut tx = store.begin().await.unwrap();
+
+    let settings = store.settings(tx.as_mut()).await.unwrap();
+
+    assert_eq!(settings.scan_interval_minutes, 5);
+    assert!(settings.auto_scan);
+    assert!(!settings.smart_routing);
+    assert_eq!(settings.model_low, "");
+    assert_eq!(settings.model_high, "");
+}
+
+#[tokio::test]
+async fn a_review_keeps_its_level_routed_model_and_provider_and_an_old_one_has_none() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    add(&store, &queued(&repository, 1, at(0))).await;
+    let review = claim(&store).await.unwrap();
+    assert_eq!(review.state().complexity, None);
+    assert_eq!(review.state().routed_model, None);
+    assert_eq!(review.state().routed_provider, None);
+    let routed = Review::restore(ReviewState {
+        complexity: Some(Complexity::High),
+        routed_model: Some("large".to_owned()),
+        routed_provider: Some(ProviderKind::OpenAi),
+        ..review.state().clone()
+    });
+    let mut tx = store.begin().await.unwrap();
+    store.update_review(tx.as_mut(), &routed).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let reopened = database.open().await;
+
+    assert_eq!(stored(&reopened, routed.state().id).await, Some(routed));
+}
+
+#[tokio::test]
+async fn an_unknown_complexity_in_the_column_is_a_store_error_not_a_panic() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let new = queued(&repository, 1, at(0));
+    add(&store, &new).await;
+    let mut other = raw(&database.path()).await;
+    sqlx::query("UPDATE reviews SET complexity = 'extreme'")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    other.close().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+
+    let found = store.review(tx.as_mut(), new.id).await;
+
+    assert!(matches!(found, Err(StoreError::Failed(message)) if message.contains("extreme")));
 }
