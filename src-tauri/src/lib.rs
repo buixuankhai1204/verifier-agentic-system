@@ -73,7 +73,13 @@ pub async fn open_flows(
         store.clone(),
     );
     let lessons = LessonFlows::new(store.clone(), store.clone());
-    let reviews = ReviewFlows::new(host.clone(), secrets.clone(), store.clone(), store.clone());
+    let reviews = ReviewFlows::new(
+        host.clone(),
+        secrets.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+    );
     let scanner = ScanFlows::new(ScanPorts {
         providers,
         host,
@@ -81,7 +87,8 @@ pub async fn open_flows(
         reader: Arc::new(GitMirror::new(directory.join(MIRRORS))),
         transactor: store.clone(),
         store: store.clone(),
-        lessons: store,
+        lessons: store.clone(),
+        steps: store,
     });
     scanner.recover().await?;
     Ok((settings, reviews, lessons, scanner))

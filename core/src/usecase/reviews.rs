@@ -6,6 +6,8 @@ use crate::domain::anchoring::clean_text;
 use crate::domain::finding::{Finding, Verdict};
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
 use crate::domain::review::{NotADraft, Review};
+use crate::domain::review_step::StepPage;
+use crate::platform::port::step_log::StepLog;
 use crate::platform::port::store::{Store, StoreError, Transactor, Tx};
 use crate::usecase::run_review::summary_of;
 
@@ -71,6 +73,23 @@ impl ListFindings {
             .await?
             .ok_or(ReviewsError::UnknownReview)?;
         Ok(self.store.findings(&mut *tx, review_id, page).await?)
+    }
+}
+
+pub struct ListReviewSteps {
+    pub transactor: Arc<dyn Transactor>,
+    pub store: Arc<dyn Store>,
+    pub steps: Arc<dyn StepLog>,
+}
+
+impl ListReviewSteps {
+    pub async fn run(&self, review_id: Uuid, page: PageRequest) -> Result<StepPage, ReviewsError> {
+        let mut tx = self.transactor.begin().await?;
+        self.store
+            .review(&mut *tx, review_id)
+            .await?
+            .ok_or(ReviewsError::UnknownReview)?;
+        Ok(self.steps.steps(&mut *tx, review_id, page).await?)
     }
 }
 

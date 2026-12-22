@@ -422,6 +422,7 @@ impl App {
                 secrets: Arc::new(Secrets),
                 host: self.github.clone(),
                 reader: Arc::new(Reader),
+                steps: self.store.clone(),
                 providers: Arc::new(Providers {
                     echoes_the_key: self.echoes_the_key,
                 }),

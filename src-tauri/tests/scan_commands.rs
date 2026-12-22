@@ -110,7 +110,8 @@ async fn shell(
         reader: Arc::new(GitMirror::new(directory.path().join("mirrors"))),
         transactor: store.clone(),
         store: store.clone(),
-        lessons: store,
+        lessons: store.clone(),
+        steps: store,
     }));
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()

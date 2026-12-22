@@ -4,6 +4,7 @@ use pr_reviewer_core::domain::pagination::Page;
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{Review, ReviewStatus};
+use pr_reviewer_core::domain::review_step::{ReviewStep, StepPage};
 use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
 use pr_reviewer_core::usecase::settings::{ProviderOption, SavedTokens};
 use serde::{Deserialize, Serialize};
@@ -304,6 +305,50 @@ impl<T, U: From<T>> From<Page<T>> for PageResponse<U> {
             total: page.total,
             page: page.request.page(),
             per_page: page.request.per_page(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepResponse {
+    id: Uuid,
+    position: u32,
+    tool: String,
+    target: String,
+    outcome: String,
+}
+
+impl From<ReviewStep> for StepResponse {
+    fn from(step: ReviewStep) -> Self {
+        Self {
+            id: step.id,
+            position: step.position,
+            tool: step.tool,
+            target: step.target,
+            outcome: step.outcome,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepPageResponse {
+    items: Vec<StepResponse>,
+    total: u64,
+    page: u32,
+    per_page: u32,
+    truncated: bool,
+}
+
+impl From<StepPage> for StepPageResponse {
+    fn from(page: StepPage) -> Self {
+        Self {
+            items: page.items.into_iter().map(StepResponse::from).collect(),
+            total: page.total,
+            page: page.request.page(),
+            per_page: page.request.per_page(),
+            truncated: page.truncated,
         }
     }
 }

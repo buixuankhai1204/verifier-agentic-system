@@ -8,6 +8,7 @@ use pr_reviewer_core::platform::port::code_host::CodeHost;
 use pr_reviewer_core::platform::port::code_reader::CodeReader;
 use pr_reviewer_core::platform::port::lesson_store::LessonStore;
 use pr_reviewer_core::platform::port::secret_store::SecretStore;
+use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
 use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
@@ -31,6 +32,7 @@ pub struct ScanPorts {
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
     pub lessons: Arc<dyn LessonStore>,
+    pub steps: Arc<dyn StepLog>,
 }
 
 pub struct ScanFlows {
@@ -52,6 +54,7 @@ impl ScanFlows {
             transactor,
             store,
             lessons,
+            steps,
         } = ports;
         let state = Arc::new(ScanState::default());
         Self {
@@ -86,6 +89,7 @@ impl ScanFlows {
                     host: host.clone(),
                     reader,
                     providers,
+                    steps,
                 },
                 post_review: PostReview {
                     transactor: transactor.clone(),

@@ -6,17 +6,21 @@ use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::domain::anchoring::{
     Candidate, DiscussionEntry, DroppedCandidate, FileDiff, PlacedFinding, anchor, split_by_file,
 };
 use crate::domain::budget::TokenBudget;
 use crate::domain::finding::{DiffSide, Location, Severity};
+use crate::domain::review_step::{NewStep, StepInsert};
 use crate::platform::port::ai_provider::{ToolCall, ToolSpec};
 use crate::platform::port::code_host::ChangedFile;
 use crate::platform::port::code_reader::{
     CodeReader, CodeReaderError, CommitId, EntryKind, RemoteRepository,
 };
+use crate::platform::port::step_log::StepLog;
+use crate::platform::port::store::{StoreError, Transactor};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, Pass, RunReport, ToolOutput, Tools};
 use crate::usecase::backoff::{Retryable, with_backoff};
 use crate::usecase::gather_context::ReviewContext;
@@ -24,6 +28,63 @@ use crate::usecase::prompts::review as prompts;
 
 const DIFF_BYTES_PER_PASS: usize = 200_000;
 const PATH_BYTES: usize = 512;
+const STEP_TOOL_CHARS: usize = 64;
+const STEP_TARGET_CHARS: usize = 200;
+
+#[derive(Clone)]
+pub struct StepRecorder {
+    pub review_id: Uuid,
+    pub transactor: Arc<dyn Transactor>,
+    pub log: Arc<dyn StepLog>,
+}
+
+fn capped(text: &str, chars: usize) -> String {
+    text.chars()
+        .filter(|found| !found.is_control())
+        .take(chars)
+        .collect()
+}
+
+fn target_of(call: &ToolCall) -> &str {
+    let field = match call.name.as_str() {
+        "read_file" => "path",
+        "search" => "text",
+        "list" => "directory",
+        _ => return "",
+    };
+    call.input
+        .get(field)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+impl StepRecorder {
+    async fn record(&self, call: &ToolCall, failed: bool) {
+        let step = NewStep {
+            id: Uuid::now_v7(),
+            review_id: self.review_id,
+            tool: capped(&call.name, STEP_TOOL_CHARS),
+            target: capped(target_of(call), STEP_TARGET_CHARS),
+            outcome: if failed { "error" } else { "ok" }.to_owned(),
+        };
+        match self.store(&step).await {
+            Ok(StepInsert::Stored { .. }) => {}
+            Ok(StepInsert::Dropped) => {
+                tracing::warn!(review = %self.review_id, "a review step was not kept, the review has the most steps it can show");
+            }
+            Err(error) => {
+                tracing::warn!(review = %self.review_id, %error, "a review step was not recorded");
+            }
+        }
+    }
+
+    async fn store(&self, step: &NewStep) -> Result<StepInsert, StoreError> {
+        let mut tx = self.transactor.begin().await?;
+        let inserted = self.log.insert_step(&mut *tx, step).await?;
+        tx.commit().await?;
+        Ok(inserted)
+    }
+}
 
 pub struct PassRequest {
     pub model: String,
@@ -240,11 +301,21 @@ impl Session<'_> {
 pub struct ReviewPasses {
     agent: AgentLoop,
     reader: Arc<dyn CodeReader>,
+    steps: Option<StepRecorder>,
 }
 
 impl ReviewPasses {
     pub fn new(agent: AgentLoop, reader: Arc<dyn CodeReader>) -> Self {
-        Self { agent, reader }
+        Self {
+            agent,
+            reader,
+            steps: None,
+        }
+    }
+
+    pub fn recording(mut self, steps: StepRecorder) -> Self {
+        self.steps = Some(steps);
+        self
     }
 
     pub async fn run(
@@ -273,6 +344,7 @@ impl ReviewPasses {
                 repository: request.repository.clone(),
                 head: request.head.clone(),
                 lost: Mutex::new(None),
+                steps: self.steps.clone(),
             },
             budget,
             report,
@@ -524,6 +596,7 @@ struct MirrorTools {
     repository: RemoteRepository,
     head: CommitId,
     lost: Mutex<Option<String>>,
+    steps: Option<StepRecorder>,
 }
 
 #[derive(Deserialize)]
@@ -665,6 +738,9 @@ impl Tools for MirrorTools {
             Ok((content, files_read)) => (content, false, files_read),
             Err(problem) => (problem, true, Vec::new()),
         };
+        if let Some(steps) = &self.steps {
+            steps.record(call, is_error).await;
+        }
         ToolOutput {
             content,
             is_error,
@@ -1363,5 +1439,182 @@ mod tests {
         assert!(answers[4].1 && answers[4].0.starts_with("bad input"));
         assert_eq!(answers[5], ("there is no tool named run", true));
         assert_eq!(report.files_read, ["src/a.rs".to_owned()].into());
+    }
+
+    struct Counting {
+        begun: Arc<AtomicUsize>,
+        committed: Arc<AtomicUsize>,
+    }
+
+    struct CountedTx(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl crate::platform::port::store::Transaction for CountedTx {
+        async fn commit(self: Box<Self>) -> Result<(), StoreError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    #[async_trait]
+    impl Transactor for Counting {
+        async fn begin(&self) -> Result<Box<crate::platform::port::store::Tx>, StoreError> {
+            self.begun.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(CountedTx(Arc::clone(&self.committed))))
+        }
+    }
+
+    fn two_reads_then_nothing(first: &str, second: &str) -> Arc<Model> {
+        let calls = [
+            ("read_file", json!({ "path": first })),
+            ("search", json!({ "text": second })),
+            ("list", json!({ "directory": 4 })),
+            ("run", json!({ "path": "x" })),
+        ];
+        Model::new(move |_, history| {
+            if history.len() > 1 {
+                return text(json!({ "candidates": [] }));
+            }
+            let mut reply = text(json!(null))?;
+            reply.stop = StopReason::ToolUse;
+            reply.tool_calls = calls
+                .iter()
+                .enumerate()
+                .map(|(id, (name, input))| ToolCall {
+                    id: id.to_string(),
+                    name: (*name).to_owned(),
+                    input: input.clone(),
+                })
+                .collect();
+            Ok(reply)
+        })
+    }
+
+    fn quiet_reader() -> MockCodeReader {
+        let mut reader = MockCodeReader::new();
+        reader.expect_read_file().returning(|_, _, _, _| {
+            Ok(FileContent {
+                text: "SECRET FILE BODY".to_owned(),
+                note: None,
+            })
+        });
+        reader.expect_search().returning(|_, _, _| {
+            Ok(SearchResults {
+                matches: Vec::new(),
+                note: None,
+            })
+        });
+        reader.expect_list().returning(|_, _, _| {
+            Ok(Listing {
+                entries: Vec::new(),
+                note: None,
+            })
+        });
+        reader
+    }
+
+    async fn run_recording(
+        model: &Arc<Model>,
+        log: crate::platform::port::step_log::MockStepLog,
+        counting: Counting,
+    ) -> Result<PassOutcome, ReviewPassError> {
+        let provider: Arc<dyn AiProvider> = model.clone();
+        ReviewPasses::new(AgentLoop::new(provider, 5), Arc::new(quiet_reader()))
+            .recording(StepRecorder {
+                review_id: Uuid::nil(),
+                transactor: Arc::new(counting),
+                log: Arc::new(log),
+            })
+            .run(
+                &SecretString::from("key"),
+                &request(),
+                &mut TokenBudget::new(1_000_000),
+                &mut RunReport::default(),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn each_tool_call_leaves_one_capped_step_in_its_own_transaction_and_never_the_output() {
+        let long = "a".repeat(500);
+        let model = two_reads_then_nothing(&long, "needle\nline");
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&kept);
+        let mut log = crate::platform::port::step_log::MockStepLog::new();
+        log.expect_insert_step().returning(move |_, step| {
+            let mut kept = sink.lock().unwrap();
+            kept.push(step.clone());
+            Ok(StepInsert::Stored {
+                position: kept.len() as u32,
+            })
+        });
+        let begun = Arc::new(AtomicUsize::new(0));
+        let committed = Arc::new(AtomicUsize::new(0));
+
+        run_recording(
+            &model,
+            log,
+            Counting {
+                begun: Arc::clone(&begun),
+                committed: Arc::clone(&committed),
+            },
+        )
+        .await
+        .unwrap();
+
+        let kept = kept.lock().unwrap();
+        let steps: Vec<(&str, &str, &str)> = kept
+            .iter()
+            .map(|step| {
+                (
+                    step.tool.as_str(),
+                    step.target.as_str(),
+                    step.outcome.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(steps.len(), 24);
+        assert_eq!(steps[0].0, "read_file");
+        assert_eq!(steps[0].1.chars().count(), STEP_TARGET_CHARS);
+        assert_eq!(steps[0].2, "ok");
+        assert_eq!(steps[1], ("search", "needleline", "ok"));
+        assert_eq!(steps[2], ("list", "", "error"));
+        assert_eq!(steps[3], ("run", "", "error"));
+        assert!(kept.iter().all(|step| !step.target.contains("SECRET")));
+        assert!(kept.iter().all(|step| step.review_id == Uuid::nil()));
+        assert_eq!(begun.load(Ordering::SeqCst), 24);
+        assert_eq!(committed.load(Ordering::SeqCst), 24);
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_dropped_step_insert_does_not_fail_the_passes() {
+        let model = two_reads_then_nothing("src/a.rs", "needle");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let mut log = crate::platform::port::step_log::MockStepLog::new();
+        log.expect_insert_step().returning(move |_, _| {
+            match counted.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(StoreError::Failed("disk full".to_owned())),
+                1 => Ok(StepInsert::Dropped),
+                _ => Ok(StepInsert::Stored { position: 1 }),
+            }
+        });
+
+        let outcome = run_recording(
+            &model,
+            log,
+            Counting {
+                begun: Arc::default(),
+                committed: Arc::default(),
+            },
+        )
+        .await;
+
+        assert!(outcome.is_ok());
+        assert_eq!(attempts.load(Ordering::SeqCst), 24);
     }
 }
