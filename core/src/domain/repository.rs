@@ -19,6 +19,8 @@ pub enum InvalidInput {
     Name,
     #[error("the branch pattern is not a branch glob such as task/*")]
     BranchPattern,
+    #[error("the provider is not one of the supported AI providers")]
+    Provider,
     #[error("the model must be a model name without spaces")]
     Model,
     #[error("the token budget must be at least 1")]
