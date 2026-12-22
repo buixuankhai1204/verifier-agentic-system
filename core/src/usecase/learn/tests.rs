@@ -437,6 +437,7 @@ impl World {
                 model: "model-asked".to_owned(),
                 token_budget: 1_000_000,
                 daily_review_limit: 20,
+                ..Settings::default()
             })
         });
         let mut secrets = MockSecretStore::new();
