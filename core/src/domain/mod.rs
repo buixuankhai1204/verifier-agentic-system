@@ -5,6 +5,7 @@ pub mod complexity;
 pub mod finding;
 pub mod lesson;
 pub mod pagination;
+pub mod placing;
 pub mod provider;
 pub mod related;
 pub mod repository;

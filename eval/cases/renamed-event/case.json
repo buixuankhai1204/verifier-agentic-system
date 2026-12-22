@@ -18,5 +18,23 @@
         3
       ]
     }
+  ],
+  "cause": [
+    {
+      "path": "orders/payments.py",
+      "lines": [
+        3,
+        3
+      ]
+    }
+  ],
+  "fix": [
+    {
+      "path": "worker/receipts.py",
+      "lines": [
+        2,
+        2
+      ]
+    }
   ]
 }

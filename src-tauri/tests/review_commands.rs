@@ -7,7 +7,7 @@ use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
-    DiffSide, Finding, Location, Placement, Severity, Verdict,
+    DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
@@ -112,9 +112,26 @@ impl Shell {
             placement: Placement::Line,
             scenario: Some("an empty list".to_owned()),
             body: body.to_owned(),
+            trail: Vec::new(),
+        };
+        let step = |role, path: &str, line, side, checked| TrailStep {
+            role,
+            path: path.to_owned(),
+            line,
+            side,
+            checked,
+        };
+        let traced = Finding {
+            trail: vec![
+                step(TrailRole::Cause, "src/a.rs", 3, DiffSide::Right, true),
+                step(TrailRole::Through, "src/b.rs", 8, DiffSide::Left, true),
+                step(TrailRole::Breaks, "src/c.rs", 21, DiffSide::Right, false),
+                step(TrailRole::Fix, "src/d.rs", 5, DiffSide::Right, true),
+            ],
+            ..finding(Verdict::Confirmed, "This panics.")
         };
         let findings = [
-            finding(Verdict::Confirmed, "This panics."),
+            traced,
             finding(
                 Verdict::Rejected {
                     reason: "no scenario".to_owned(),
@@ -265,6 +282,21 @@ async fn a_draft_is_read_and_changed_without_reaching_github_until_it_is_posted(
         findings["items"][0]["rejectionReason"],
         json!("no scenario")
     );
+    assert_eq!(findings["items"][0]["trail"], json!([]));
+    let traced = shell
+        .call(
+            "list_findings",
+            json!({"reviewId": shell.review, "page": 1, "perPage": 1}),
+        )
+        .unwrap();
+    let places = json!([
+        {"role": "cause", "path": "src/a.rs", "line": 3, "side": "right", "checked": true},
+        {"role": "through", "path": "src/b.rs", "line": 8, "side": "left", "checked": true},
+        {"role": "breaks", "path": "src/c.rs", "line": 21, "side": "right", "checked": false},
+        {"role": "fix", "path": "src/d.rs", "line": 5, "side": "right", "checked": true},
+    ]);
+    assert_eq!(traced["items"][0]["trail"], places);
+    assert_eq!(edited["trail"], places);
     assert_eq!(edited["body"], json!("Ask octocat."));
     assert_eq!(edited["severity"], json!("shouldFix"));
     assert_eq!(requests_to(&github).await, 0);

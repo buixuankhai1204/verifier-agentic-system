@@ -29,6 +29,7 @@ const finding = (id: string, severity: string, line: number, body: string) => ({
   side: 'right',
   scenario: null,
   body,
+  trail: [],
 });
 
 const findings = pageOf([
@@ -177,4 +178,59 @@ test('a failed review shows its reason with the provider name', async ({ page: b
     .getByRole('article')
     .evaluate((element) => element.scrollIntoView({ block: 'start' }));
   await capture(browser, 'review-failed-provider');
+});
+
+const place = (role: string, path: string, line: number, checked = true) => ({
+  role,
+  path,
+  line,
+  side: 'right',
+  checked,
+});
+
+const traced = (trail: unknown[], body = 'The session is never expired.') =>
+  pageOf([{ ...finding('f1', 'blocker', 42, body), trail }]);
+
+async function showsWithinNarrowWindow(browser: Page) {
+  await browser.setViewportSize({ width: 375, height: 800 });
+  expect(await browser.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+    375,
+  );
+  await browser.setViewportSize({ width: 1000, height: 1150 });
+}
+
+test('a finding shows its flow in order', async ({ page: browser }) => {
+  await open(browser, {
+    list_findings: traced([
+      place('cause', 'src/session.rs', 42),
+      place('through', 'src/store/sessions.rs', 118),
+      place('breaks', 'src/middleware.rs', 27),
+      place('fix', 'src/session/expiry/background_sweeper_configuration.rs', 9),
+    ]),
+  });
+
+  await expect(browser.getByRole('list', { name: 'Flow' }).getByRole('listitem')).toHaveCount(4);
+  await showsWithinNarrowWindow(browser);
+  await capture(browser, 'finding-flow');
+});
+
+test('an unchecked place is marked and shows no line number', async ({ page: browser }) => {
+  await open(browser, {
+    list_findings: traced([
+      place('cause', 'src/session.rs', 42, false),
+      place('fix', 'src/middleware.rs', 27, false),
+    ]),
+  });
+
+  await expect(browser.getByText('(not checked)')).toHaveCount(2);
+  await expect(browser.getByText(/:42|:27/)).toHaveCount(0);
+  await capture(browser, 'finding-flow-unchecked');
+});
+
+test('a finding without a flow looks as before', async ({ page: browser }) => {
+  await open(browser, { list_findings: traced([]) });
+
+  await expect(browser.getByText('src/session.rs:42')).toBeVisible();
+  await expect(browser.getByRole('list', { name: 'Flow' })).toHaveCount(0);
+  await capture(browser, 'finding-without-flow');
 });

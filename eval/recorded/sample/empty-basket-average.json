@@ -12,7 +12,21 @@
       "path": "shop/basket.py",
       "line": 6,
       "scenario": "Open the basket with no items.",
-      "body": "I think an empty basket crashes the page.\n\nOpen the basket with no items.\n\nReturn 0 when `prices` is empty."
+      "body": "I think an empty basket crashes the page.\n\nOpen the basket with no items.\n\nReturn 0 when `prices` is empty.",
+      "trail": [
+        {
+          "path": "shop/basket.py",
+          "line": 6,
+          "side": "right",
+          "checked": true
+        },
+        {
+          "path": "shop/basket.py",
+          "line": 5,
+          "side": "right",
+          "checked": true
+        }
+      ]
     }
   ]
 }

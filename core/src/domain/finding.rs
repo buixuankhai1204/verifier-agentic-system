@@ -44,6 +44,23 @@ pub struct Location {
     pub side: DiffSide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailRole {
+    Cause,
+    Through,
+    Breaks,
+    Fix,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrailStep {
+    pub role: TrailRole,
+    pub path: String,
+    pub line: u32,
+    pub side: DiffSide,
+    pub checked: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub id: Uuid,
@@ -54,4 +71,5 @@ pub struct Finding {
     pub placement: Placement,
     pub scenario: Option<String>,
     pub body: String,
+    pub trail: Vec<TrailStep>,
 }

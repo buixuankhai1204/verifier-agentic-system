@@ -5,10 +5,12 @@ use std::time::Duration;
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
-use crate::domain::anchoring::{DroppedCandidate, PlacedFinding, clean_text, close_fence};
+use crate::domain::anchoring::{
+    DroppedCandidate, PlacedFinding, clean_text, close_fence, place_of, with_flow,
+};
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::complexity::{Complexity, FileChange};
-use crate::domain::finding::{Finding, Placement, Verdict};
+use crate::domain::finding::{Finding, Location, Placement, TrailRole, TrailStep, Verdict};
 use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::provider::ProviderKind;
@@ -471,6 +473,12 @@ fn coverage(examined: &Examined, report: &RunReport) -> Coverage {
             examined.lessons_left_out
         ));
     }
+    if examined.outcome.unchecked > 0 {
+        notes.push(format!(
+            "places named by the model that could not be checked against the code: {}",
+            examined.outcome.unchecked
+        ));
+    }
     Coverage {
         files_read: files_read.into_iter().cloned().collect(),
         files_skipped: left_out.clone(),
@@ -495,6 +503,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
             placed.placement,
             Some(placed.scenario),
             placed.body,
+            placed.trail,
         )
     });
     let rejected = outcome
@@ -505,6 +514,10 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 Some(_) => Placement::Line,
                 None => Placement::Summary,
             };
+            let trail = match &candidate.location {
+                Some(claimed) if candidate.trail.is_empty() => vec![never_checked(claimed)],
+                _ => candidate.trail,
+            };
             (
                 candidate.severity,
                 Verdict::Rejected { reason },
@@ -512,12 +525,13 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 placement,
                 candidate.scenario,
                 candidate.body,
+                trail,
             )
         });
     confirmed
         .chain(rejected)
         .map(
-            |(severity, verdict, location, placement, scenario, body)| Finding {
+            |(severity, verdict, location, placement, scenario, body, trail)| Finding {
                 id: Uuid::now_v7(),
                 review_id,
                 severity,
@@ -526,9 +540,20 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 placement,
                 scenario,
                 body,
+                trail,
             },
         )
         .collect()
+}
+
+fn never_checked(claimed: &Location) -> TrailStep {
+    TrailStep {
+        role: TrailRole::Cause,
+        path: claimed.path.clone(),
+        line: claimed.line,
+        side: claimed.side,
+        checked: false,
+    }
 }
 
 pub fn summary_of(findings: &[Finding]) -> String {
@@ -542,17 +567,13 @@ pub fn summary_of(findings: &[Finding]) -> String {
             let place = finding
                 .location
                 .as_ref()
-                .map(|location| {
-                    let path = location
-                        .path
-                        .replace(|c: char| c == '`' || c.is_control(), "'");
-                    format!(" `{path}:{}`", location.line)
-                })
+                .map(|location| format!(" {}", place_of(location, &finding.trail)))
                 .unwrap_or_default();
-            close_fence(&clean_text(&format!(
+            let entry = close_fence(&clean_text(&format!(
                 "**{severity}**{place}\n\n{}",
                 finding.body
-            )))
+            )));
+            with_flow(entry, &finding.trail)
         })
         .collect();
     clean_text(&entries.join("\n\n"))
@@ -570,7 +591,7 @@ mod tests {
 
     use super::*;
     use crate::domain::complexity::Complexity;
-    use crate::domain::finding::Severity;
+    use crate::domain::finding::{DiffSide, Severity};
     use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
@@ -716,7 +737,11 @@ mod tests {
         let verdict = |id: u32, confirmed: bool, line: u32, reason: &str| {
             json!({
                 "id": id, "confirmed": confirmed, "unclear_intent": false, "reason": reason,
-                "location": place("src/a.rs", line), "scenario": "an empty list",
+                "trail": [{
+                    "role": "cause", "path": "src/a.rs", "line": line, "side": "right",
+                    "text": "new",
+                }],
+                "scenario": "an empty list",
             })
         };
         json!({ "verdicts": [
@@ -1051,8 +1076,12 @@ mod tests {
             if path == LOST_PATH {
                 return Err(CodeReaderError::Unreachable("no route".to_owned()));
             }
+            let text = match path {
+                "src/a.rs" => "new",
+                _ => "## src/*.rs\n- check totals",
+            };
             Ok(FileContent {
-                text: "## src/*.rs\n- check totals".to_owned(),
+                text: text.to_owned(),
                 note: None,
             })
         });
@@ -1250,9 +1279,12 @@ mod tests {
         assert_eq!(state.coverage.checks_applied, ["src/*.rs"]);
         assert_eq!(
             state.coverage.notes,
-            ["GitHub returned only 2 of 3 changed files"]
+            [
+                "GitHub returned only 2 of 3 changed files",
+                "places named by the model that could not be checked against the code: 1",
+            ]
         );
-        assert!(state.summary.starts_with("**blocker** `src/a.rs:40`\n\n"));
+        assert!(state.summary.starts_with("**blocker** `src/a.rs`\n\n"));
         assert!(state.summary.contains("This loses the total."));
         assert!(!state.summary.contains("This panics."));
 
@@ -1267,6 +1299,29 @@ mod tests {
         assert_eq!(rejected, [("is slow", "refuted: bounded by the caller")]);
         assert_eq!(ran.findings.len(), 3);
         assert!(ran.findings.iter().all(|f| f.review_id == state.id));
+        let unproven = ran
+            .findings
+            .iter()
+            .find(|finding| finding.body == "is slow")
+            .unwrap();
+        assert_eq!(
+            unproven.trail,
+            [TrailStep {
+                role: TrailRole::Cause,
+                path: "src/a.rs".to_owned(),
+                line: 1,
+                side: DiffSide::Right,
+                checked: false,
+            }]
+        );
+        for finding in &ran.findings {
+            let lines: Vec<u32> = finding.trail.iter().map(|step| step.line).collect();
+            match finding.body.split('\n').next() {
+                Some("This panics.") => assert_eq!(lines, [1]),
+                Some("This loses the total.") => assert_eq!(lines, [40]),
+                _ => assert_eq!(lines, [1]),
+            }
+        }
     }
 
     #[tokio::test]
@@ -1529,6 +1584,7 @@ mod tests {
             placement: Placement::Summary,
             scenario: None,
             body: clean_text(body),
+            trail: Vec::new(),
         };
 
         let summary = summary_of(&[

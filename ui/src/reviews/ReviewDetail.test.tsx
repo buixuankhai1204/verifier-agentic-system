@@ -4,6 +4,7 @@ import { answer, never, type Call } from '../settings/testing';
 import { Reviews } from './Reviews';
 import { POLL_MS } from './Timeline';
 import { finding, page, review, step, stepPage } from './testing';
+import type { Finding, TrailStep } from './api';
 
 const callsTo = (calls: Call[], command: string) =>
   calls.filter((call) => call.command === command);
@@ -481,3 +482,91 @@ test('a failed first steps read leaves no final refresh to fire later', async ()
   expect(await screen.findByText('src/first-step.rs')).toBeInTheDocument();
   expect(callsTo(calls, 'list_review_steps')).toHaveLength(2);
 });
+
+const place = (changed: Partial<TrailStep> = {}): TrailStep => ({
+  role: 'cause',
+  path: 'src/session.rs',
+  line: 42,
+  side: 'right',
+  checked: true,
+  ...changed,
+});
+
+async function openWith(shown: Finding) {
+  answer({ list_reviews: () => page([review()]), list_findings: () => page([shown]) });
+  render(<Reviews />);
+  await openDetails();
+  await screen.findByText(shown.body);
+  return screen.getByRole('article');
+}
+
+const flowLines = () =>
+  within(screen.getByRole('list', { name: 'Flow' }))
+    .getAllByRole('listitem')
+    .map((item) => item.textContent);
+
+test('the flow lists role, path and line in order and marks an unchecked place', async () => {
+  await openWith(
+    finding({
+      trail: [
+        place(),
+        place({ role: 'through', path: 'src/store.rs', line: 8, side: 'left' }),
+        place({ role: 'breaks', path: 'src/gate.rs', line: 77, side: 'left', checked: false }),
+        place({ role: 'fix', path: 'src/expiry.rs', line: 5 }),
+      ],
+    }),
+  );
+
+  expect(flowLines()).toEqual([
+    'Cause: src/session.rs:42',
+    'Through: src/store.rs:8 (removed line)',
+    'Breaks: src/gate.rs (not checked)',
+    'Fix: src/expiry.rs:5',
+  ]);
+});
+
+test('a finding without a flow shows its location and no flow', async () => {
+  const card = await openWith(finding({ side: 'left' }));
+
+  expect(card).toHaveTextContent('src/session.rs:42 (removed line)');
+  expect(screen.queryByRole('list', { name: 'Flow' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Flow')).not.toBeInTheDocument();
+});
+
+test.each([
+  ['no place is checked', [place({ side: 'left', checked: false })]],
+  [
+    'only other places are checked',
+    [
+      place({ side: 'left', checked: false }),
+      place({ path: 'src/gate.rs', side: 'left' }),
+      place({ line: 41, side: 'left' }),
+      place(),
+    ],
+  ],
+])('the header shows no line number when %s at the location', async (_, trail) => {
+  await openWith(finding({ side: 'left', trail }));
+
+  const header = screen.getByText('Blocker').closest('p');
+  expect(header).toHaveTextContent(/^Blocker src\/session\.rs$/);
+});
+
+test('the header keeps the line number when its place is checked', async () => {
+  await openWith(finding({ trail: [place()] }));
+
+  expect(screen.getByText('Blocker').closest('p')).toHaveTextContent('src/session.rs:42');
+});
+
+test.each([
+  ['an unchecked place', [place({ checked: false })], /^Blocker src\/session\.rs$/],
+  ['a checked place', [place()], /^Blocker src\/session\.rs:42$/],
+  ['no stored place', [], /^Blocker src\/session\.rs:42$/],
+])(
+  'a rejected candidate with %s shows its header accordingly and no flow',
+  async (_, trail, header) => {
+    await openWith(finding({ rejectionReason: 'The caller holds the lock.', trail }));
+
+    expect(screen.getByText('Blocker').closest('p')).toHaveTextContent(header);
+    expect(screen.queryByRole('list', { name: 'Flow' })).not.toBeInTheDocument();
+  },
+);

@@ -10,9 +10,14 @@ Measures whether a change to the prompts or the lessons finds more and invents l
 | `recorded/<name>.json` | the latest real result of a case, written by `run` |
 | `recorded/sample/` | hand-written results that prove the scorer. No model produced them |
 
-Eight cases each plant one edge-case bug across the five review lenses. Two of them are clean.
-In `discount-none`, `renamed-event` and `status-without-label` the bug shows only in a file the
-change leaves alone. `status-without-label` is a missing change.
+Eleven cases each plant one edge-case bug across the five review lenses, and three more are
+clean. In `discount-none`, `renamed-event`, `status-without-label` and the three flow cases below
+the bug shows in a file the change leaves alone. `status-without-label` and `sms-without-sender`
+are missing changes.
+
+In `prices-in-cents`, `sms-without-sender` and `job-retry-double-credit` the bug passes through
+four or more files. Each names its `cause`, `fix` and `flow`. `clean-gift-note` is a clean change
+across four files.
 
 ## Score recorded results
 
@@ -46,6 +51,11 @@ read the diff and the two reports.
 ## Read the report
 
 - **found**: a comment points into one of the planted places. **missed**: none does.
+- **on the cause**: of the found bugs in cases that name a `cause`, how many have the comment line
+  in one.
+- **names the fix**: of the found bugs in cases that name a `fix`, how many have the comment line,
+  or a checked place of its trail, in one. Removed-line places of a trail do not count, because
+  case places are head line numbers.
 - **false alarms**: every other comment, including a second one on the planted bug and every
   comment on a clean change.
 - **failed**: the review stopped. Its tokens count in the total, and it is neither found nor missed.
@@ -59,3 +69,8 @@ A match is by file and line only. Read the comment text to see that it names the
 Give the title and description an author would write, without naming the bug. `planted` lists the
 places a correct comment may point at, as line numbers in the head version. A clean case has
 neither `planted` nor `lens`.
+
+Three more lists are optional and take places in the same shape. `cause` is the changed lines that
+create the problem, `fix` is where the fix belongs, and `flow` is every place the problem passes
+through. Only a comment inside `planted` can find the bug, so list there each place a correct
+comment may sit on.

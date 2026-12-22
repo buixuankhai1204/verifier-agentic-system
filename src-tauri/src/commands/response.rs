@@ -1,5 +1,7 @@
 use pr_reviewer_core::domain::complexity::Complexity;
-use pr_reviewer_core::domain::finding::{DiffSide, Finding, Placement, Severity, Verdict};
+use pr_reviewer_core::domain::finding::{
+    DiffSide, Finding, Placement, Severity, TrailRole, TrailStep, Verdict,
+};
 use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
 use pr_reviewer_core::domain::pagination::Page;
 use pr_reviewer_core::domain::provider::ProviderKind;
@@ -264,6 +266,52 @@ pub struct FindingResponse {
     placement: PlacementResponse,
     scenario: Option<String>,
     body: String,
+    trail: Vec<TrailStepResponse>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailStepResponse {
+    role: TrailRoleResponse,
+    path: String,
+    line: u32,
+    side: SideResponse,
+    checked: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrailRoleResponse {
+    Cause,
+    Through,
+    Breaks,
+    Fix,
+}
+
+impl From<DiffSide> for SideResponse {
+    fn from(side: DiffSide) -> Self {
+        match side {
+            DiffSide::Left => Self::Left,
+            DiffSide::Right => Self::Right,
+        }
+    }
+}
+
+impl From<TrailStep> for TrailStepResponse {
+    fn from(step: TrailStep) -> Self {
+        Self {
+            role: match step.role {
+                TrailRole::Cause => TrailRoleResponse::Cause,
+                TrailRole::Through => TrailRoleResponse::Through,
+                TrailRole::Breaks => TrailRoleResponse::Breaks,
+                TrailRole::Fix => TrailRoleResponse::Fix,
+            },
+            path: step.path,
+            line: step.line,
+            side: step.side.into(),
+            checked: step.checked,
+        }
+    }
 }
 
 impl From<Finding> for FindingResponse {
@@ -272,10 +320,7 @@ impl From<Finding> for FindingResponse {
             Some(location) => (
                 Some(location.path),
                 Some(location.line),
-                Some(match location.side {
-                    DiffSide::Left => SideResponse::Left,
-                    DiffSide::Right => SideResponse::Right,
-                }),
+                Some(location.side.into()),
             ),
             None => (None, None, None),
         };
@@ -296,6 +341,7 @@ impl From<Finding> for FindingResponse {
             },
             scenario: finding.scenario,
             body: finding.body,
+            trail: finding.trail.into_iter().map(Into::into).collect(),
         }
     }
 }

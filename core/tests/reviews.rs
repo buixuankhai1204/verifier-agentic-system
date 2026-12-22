@@ -57,6 +57,7 @@ impl Drafted {
             placement,
             scenario: None,
             body: body.to_owned(),
+            trail: Vec::new(),
         };
         let findings = [
             finding(Placement::Line, Verdict::Confirmed, "On the line."),

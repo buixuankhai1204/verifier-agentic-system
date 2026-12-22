@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,10 +9,12 @@ use pr_reviewer_core::adapter::anthropic::AnthropicProvider;
 use pr_reviewer_core::adapter::gitmirror::GitMirror;
 use pr_reviewer_core::adapter::keychain::Keychain;
 use pr_reviewer_core::domain::budget::{TokenBudget, Usage};
-use pr_reviewer_core::domain::finding::Severity;
+use pr_reviewer_core::domain::finding::{DiffSide, Severity};
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::Settings;
-use pr_reviewer_core::domain::scoring::{CaseScore, Place, Reported, score, totals};
+use pr_reviewer_core::domain::scoring::{
+    CaseScore, Expected, Place, Reported, TrailPlace, score, totals,
+};
 use pr_reviewer_core::platform::port::ai_provider::{AiError, AiProvider};
 use pr_reviewer_core::platform::port::code_host::ChangedFile;
 use pr_reviewer_core::platform::port::code_reader::{CodeReader, CommitId, RemoteRepository};
@@ -41,13 +43,30 @@ struct Manifest {
     #[serde(default)]
     missing_change: bool,
     #[serde(default)]
-    planted: Vec<PlantedPlace>,
+    planted: Vec<ListedPlace>,
+    #[serde(default)]
+    cause: Vec<ListedPlace>,
+    #[serde(default)]
+    fix: Vec<ListedPlace>,
+    #[serde(default)]
+    flow: Vec<ListedPlace>,
 }
 
 #[derive(Debug, Deserialize)]
-struct PlantedPlace {
+struct ListedPlace {
     path: String,
     lines: [u32; 2],
+}
+
+fn places(listed: &[ListedPlace]) -> Vec<Place> {
+    listed
+        .iter()
+        .map(|place| Place {
+            path: place.path.clone(),
+            first_line: place.lines[0],
+            last_line: place.lines[1],
+        })
+        .collect()
 }
 
 struct Case {
@@ -69,19 +88,23 @@ impl Case {
         if manifest.missing_change {
             kind.push_str(", a missing change");
         }
+        let flow: BTreeSet<&str> = manifest
+            .flow
+            .iter()
+            .map(|place| place.path.as_str())
+            .collect();
+        if !flow.is_empty() {
+            let _ = write!(kind, ", flow across {} files", flow.len());
+        }
         kind
     }
 
-    fn places(&self) -> Vec<Place> {
-        self.manifest
-            .planted
-            .iter()
-            .map(|place| Place {
-                path: place.path.clone(),
-                first_line: place.lines[0],
-                last_line: place.lines[1],
-            })
-            .collect()
+    fn expected(&self) -> Expected {
+        Expected {
+            planted: places(&self.manifest.planted),
+            cause: places(&self.manifest.cause),
+            fix: places(&self.manifest.fix),
+        }
     }
 }
 
@@ -127,6 +150,39 @@ impl From<Level> for Severity {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RecordedSide {
+    Left,
+    Right,
+}
+
+impl From<RecordedSide> for DiffSide {
+    fn from(side: RecordedSide) -> Self {
+        match side {
+            RecordedSide::Left => Self::Left,
+            RecordedSide::Right => Self::Right,
+        }
+    }
+}
+
+impl From<DiffSide> for RecordedSide {
+    fn from(side: DiffSide) -> Self {
+        match side {
+            DiffSide::Left => Self::Left,
+            DiffSide::Right => Self::Right,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RecordedPlace {
+    path: String,
+    line: u32,
+    side: RecordedSide,
+    checked: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct RecordedComment {
     severity: Level,
@@ -134,6 +190,8 @@ struct RecordedComment {
     line: u32,
     scenario: String,
     body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    trail: Vec<RecordedPlace>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -244,9 +302,19 @@ fn score_of(case: &Case, recorded: &Recorded) -> CaseScore {
             line: comment.line,
             scenario: comment.scenario.clone(),
             body: comment.body.clone(),
+            trail: comment
+                .trail
+                .iter()
+                .map(|step| TrailPlace {
+                    path: step.path.clone(),
+                    line: step.line,
+                    side: step.side.into(),
+                    checked: step.checked,
+                })
+                .collect(),
         })
         .collect();
-    score(&case.places(), comments, Usage::from(&recorded.tokens))
+    score(&case.expected(), comments, Usage::from(&recorded.tokens))
 }
 
 fn printable(text: &str) -> String {
@@ -294,6 +362,16 @@ fn report(cases: &[Case], results: &BTreeMap<String, Recorded>) -> String {
             score.tokens.total()
         );
         let _ = writeln!(text, "  case: {}", case.kind());
+        let placement: Vec<String> = [
+            ("on the cause", score.on_cause),
+            ("names the fix", score.names_fix),
+        ]
+        .into_iter()
+        .filter_map(|(label, outcome)| Some(format!("{label}: {}", yes_no(outcome?))))
+        .collect();
+        if !placement.is_empty() {
+            let _ = writeln!(text, "  {}", placement.join(", "));
+        }
         for judged in &score.comments {
             let comment = &judged.comment;
             let _ = writeln!(
@@ -319,11 +397,15 @@ fn report(cases: &[Case], results: &BTreeMap<String, Recorded>) -> String {
     tokens += failed;
     let _ = writeln!(
         text,
-        "total: scored {} of {} cases, found {} of {} planted bugs, missed {}, false alarms {}, tokens {}",
+        "total: scored {} of {} cases, found {} of {} planted bugs, on the cause {} of {}, names the fix {} of {}, missed {}, false alarms {}, tokens {}",
         scores.len(),
         cases.len(),
         totals.found,
         totals.planted,
+        totals.on_cause.hit,
+        totals.on_cause.of,
+        totals.names_fix.hit,
+        totals.names_fix.of,
         totals.missed,
         totals.false_alarms,
         tokens.total()
@@ -362,7 +444,9 @@ fn overlay(from: &Path, to: &Path) -> Result<(), String> {
         if path.is_dir() {
             overlay(&path, &target)?;
         } else {
-            fs::copy(&path, &target).map_err(|error| failure(&path, error))?;
+            fs::read(&path)
+                .and_then(|bytes| fs::write(&target, bytes))
+                .map_err(|error| failure(&path, error))?;
         }
     }
     Ok(())
@@ -489,6 +573,16 @@ impl Reviewer {
                         line: finding.location.line,
                         scenario: finding.scenario,
                         body: finding.body,
+                        trail: finding
+                            .trail
+                            .into_iter()
+                            .map(|step| RecordedPlace {
+                                path: step.path,
+                                line: step.line,
+                                side: step.side.into(),
+                                checked: step.checked,
+                            })
+                            .collect(),
                     })
                     .collect();
             }
@@ -624,7 +718,6 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Mutex;
 
     use async_trait::async_trait;
@@ -645,14 +738,14 @@ mod tests {
     }
 
     #[test]
-    fn eight_cases_plant_a_bug_across_every_lens_and_two_are_clean() {
+    fn eleven_cases_plant_a_bug_across_every_lens_and_three_are_clean() {
         let cases = cases();
         let planted: Vec<&Case> = cases
             .iter()
             .filter(|case| !case.manifest.planted.is_empty())
             .collect();
 
-        assert_eq!((planted.len(), cases.len() - planted.len()), (8, 2));
+        assert_eq!((planted.len(), cases.len() - planted.len()), (11, 3));
         let lenses: BTreeSet<&str> = planted
             .iter()
             .filter_map(|case| case.manifest.lens.as_deref())
@@ -684,7 +777,14 @@ mod tests {
                 "{}",
                 case.name
             );
-            for place in case.places() {
+            let manifest = &case.manifest;
+            let listed = [
+                &manifest.planted,
+                &manifest.cause,
+                &manifest.fix,
+                &manifest.flow,
+            ];
+            for place in listed.into_iter().flat_map(|listed| places(listed)) {
                 let text = fs::read_to_string(source.join(&place.path)).unwrap();
                 assert!(
                     place.first_line >= 1
@@ -696,11 +796,71 @@ mod tests {
                 );
             }
             let outside = case
-                .places()
+                .expected()
+                .planted
                 .iter()
                 .any(|place| fixture.files.iter().all(|file| file.path != place.path));
             assert_eq!(outside, case.manifest.unchanged_only, "{}", case.name);
         }
+    }
+
+    #[test]
+    fn three_bugs_and_a_clean_change_cross_four_or_more_files() {
+        let cases = cases();
+        let flows: Vec<&Case> = cases
+            .iter()
+            .filter(|case| {
+                let files: BTreeSet<&str> = case
+                    .manifest
+                    .flow
+                    .iter()
+                    .map(|place| place.path.as_str())
+                    .collect();
+                !case.manifest.planted.is_empty() && files.len() >= 4
+            })
+            .collect();
+
+        assert!(flows.len() >= 3);
+        assert!(flows.iter().any(|case| case.manifest.missing_change));
+        for case in flows {
+            let expected = case.expected();
+            let changed = fixture(case).unwrap().files;
+            assert!(!expected.cause.is_empty(), "{}", case.name);
+            assert!(!expected.fix.is_empty(), "{}", case.name);
+            for cause in &expected.cause {
+                assert!(
+                    changed.iter().any(|file| file.path == cause.path),
+                    "{}",
+                    case.name
+                );
+                assert!(expected.planted.contains(cause), "{}", case.name);
+            }
+        }
+        assert!(cases.iter().any(|case| {
+            case.manifest.planted.is_empty() && fixture(case).unwrap().files.len() >= 4
+        }));
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_size_and_time_of_a_file_is_still_committed() {
+        let temp = TempDir::new().unwrap();
+        let [base, head, source] = ["base", "head", "source"].map(|name| temp.path().join(name));
+        let written = std::time::SystemTime::UNIX_EPOCH;
+        for (tree, text) in [(&base, "a = 1\n"), (&head, "a = 3\n")] {
+            fs::create_dir_all(tree).unwrap();
+            fs::write(tree.join("a.py"), text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(tree.join("a.py"))
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+        }
+        fs::create_dir_all(&source).unwrap();
+        git(&source, &["init", "--quiet"]).unwrap();
+        commit(&source, &base).unwrap();
+
+        commit(&source, &head).unwrap();
     }
 
     #[test]
@@ -713,16 +873,43 @@ mod tests {
         for expected in [
             "empty-basket-average: found, false alarms 0, tokens 1320",
             "  [should fix] shop/basket.py:6 trigger: yes, fix: yes, planted bug: I think",
+            "  on the cause: yes, names the fix: yes",
             "renamed-event: missed, false alarms 1, tokens 1490",
             "  [nit] orders/payments.py:2 trigger: yes, fix: yes, false alarm: I would",
             "clean-extract-helper: clean, false alarms 0, tokens 740",
             "  case: compatibility and contracts, shows in an unchanged file",
             "  case: no planted bug",
             "seat-double-booking: not recorded",
-            "total: scored 3 of 10 cases, found 1 of 2 planted bugs, missed 1, false alarms 1, tokens 3550",
+            "total: scored 3 of 14 cases, found 1 of 2 planted bugs, on the cause 1 of 1, names the fix 1 of 1, missed 1, false alarms 1, tokens 3550",
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
+    }
+
+    #[test]
+    fn a_case_may_list_cause_fix_and_flow_places_and_the_kind_counts_the_flow_files() {
+        let listed = |path: &str| json!({ "path": path, "lines": [1, 2] });
+        let manifest = serde_json::from_value(json!({
+            "title": "t",
+            "description": "d",
+            "cause": [listed("a.py")],
+            "fix": [listed("b.py")],
+            "flow": [listed("a.py"), listed("b.py"), listed("b.py")],
+        }))
+        .unwrap();
+        let case = Case {
+            name: "flow".to_owned(),
+            directory: PathBuf::new(),
+            manifest,
+        };
+
+        let expected = case.expected();
+
+        assert_eq!(expected.cause, places(&case.manifest.cause));
+        assert_eq!(expected.fix, places(&case.manifest.fix));
+        assert_eq!(expected.cause[0].path, "a.py");
+        assert_eq!(expected.fix[0].path, "b.py");
+        assert!(case.kind().ends_with(", flow across 2 files"));
     }
 
     #[test]
@@ -762,7 +949,7 @@ mod tests {
             )
         );
         assert!(text.contains(
-            "scored 0 of 1 cases, found 0 of 0 planted bugs, missed 0, false alarms 0, tokens 7"
+            "scored 0 of 1 cases, found 0 of 0 planted bugs, on the cause 0 of 0, names the fix 0 of 0, missed 0, false alarms 0, tokens 7"
         ));
     }
 
@@ -823,7 +1010,11 @@ mod tests {
             } else if asked.starts_with(DISPROVE) {
                 json!({ "verdicts": [{
                     "id": 1, "confirmed": true, "unclear_intent": false, "reason": "read it",
-                    "location": place, "scenario": "a payment settles"
+                    "trail": [{
+                        "role": "cause", "path": "worker/receipts.py", "line": 2, "side": "right",
+                        "text": "bus.subscribe(\"order.paid\", mailer.send_receipt)"
+                    }],
+                    "scenario": "a payment settles"
                 }] })
             } else if asked.starts_with(WRITE) {
                 json!({ "comments": [{
@@ -867,9 +1058,16 @@ mod tests {
         let recorded = reviewer.review(&case).await.unwrap();
 
         let asked = provider.asked.lock().unwrap();
-        assert!(asked[0].contains("+    bus.publish(\\\"order.settled\\\""));
+        assert!(asked[0].contains("R3 +     bus.publish(\\\"order.settled\\\""));
         assert!(asked[0].contains("bus.subscribe(\\\"order.paid\\\""));
         assert_eq!(recorded.tokens.input, 10 * asked.len() as u64);
+        let trail = &recorded.comments[0].trail;
+        assert_eq!(trail.len(), 1);
+        assert_eq!(
+            (trail[0].path.as_str(), trail[0].line, trail[0].checked),
+            ("worker/receipts.py", 2, true)
+        );
+        assert!(matches!(trail[0].side, RecordedSide::Right));
         let score = score_of(&case, &recorded);
         assert!(score.found() && score.false_alarms() == 0);
         assert!(score.comments[0].has_trigger && score.comments[0].has_fix);
