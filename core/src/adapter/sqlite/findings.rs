@@ -1,11 +1,23 @@
+use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::integer;
-use crate::domain::finding::{DiffSide, Finding, Location, Placement, Severity, Verdict};
+use crate::domain::finding::{
+    DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
+};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::platform::port::store::StoreError;
+
+#[derive(Serialize, Deserialize)]
+struct StoredStep {
+    role: String,
+    path: String,
+    line: u32,
+    side: String,
+    checked: bool,
+}
 
 pub(super) async fn insert(
     connection: &mut SqliteConnection,
@@ -19,7 +31,8 @@ pub(super) async fn insert(
         let location = finding.location.as_ref();
         sqlx::query(
             "INSERT INTO findings (id, review_id, severity, verdict, rejection_reason, path, \
-             line, side, placement, scenario, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             line, side, placement, scenario, body, trail) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(finding.id)
         .bind(finding.review_id)
@@ -32,6 +45,7 @@ pub(super) async fn insert(
         .bind(placement_name(finding.placement))
         .bind(finding.scenario.as_deref())
         .bind(finding.body.as_str())
+        .bind(stored_trail(&finding.trail)?)
         .execute(&mut *connection)
         .await?;
     }
@@ -130,7 +144,61 @@ fn read(row: &SqliteRow) -> Result<Finding, StoreError> {
         placement: placement(row.try_get("placement")?)?,
         scenario: row.try_get("scenario")?,
         body: row.try_get("body")?,
+        trail: trail(row.try_get("trail")?)?,
     })
+}
+
+fn stored_trail(trail: &[TrailStep]) -> Result<String, StoreError> {
+    let steps: Vec<StoredStep> = trail
+        .iter()
+        .map(|step| StoredStep {
+            role: role_name(step.role).to_owned(),
+            path: step.path.clone(),
+            line: step.line,
+            side: side_name(step.side).to_owned(),
+            checked: step.checked,
+        })
+        .collect();
+    serde_json::to_string(&steps).map_err(|error| StoreError::Failed(error.to_string()))
+}
+
+fn trail(stored: Option<String>) -> Result<Vec<TrailStep>, StoreError> {
+    let Some(stored) = stored else {
+        return Ok(Vec::new());
+    };
+    let steps: Vec<StoredStep> = serde_json::from_str(&stored)
+        .map_err(|_| StoreError::Failed("unreadable finding trail".to_owned()))?;
+    steps
+        .into_iter()
+        .map(|step| {
+            Ok(TrailStep {
+                role: role(&step.role)?,
+                path: step.path,
+                line: step.line,
+                side: side(&step.side)?,
+                checked: step.checked,
+            })
+        })
+        .collect()
+}
+
+fn role_name(role: TrailRole) -> &'static str {
+    match role {
+        TrailRole::Cause => "cause",
+        TrailRole::Through => "through",
+        TrailRole::Breaks => "breaks",
+        TrailRole::Fix => "fix",
+    }
+}
+
+fn role(name: &str) -> Result<TrailRole, StoreError> {
+    match name {
+        "cause" => Ok(TrailRole::Cause),
+        "through" => Ok(TrailRole::Through),
+        "breaks" => Ok(TrailRole::Breaks),
+        "fix" => Ok(TrailRole::Fix),
+        other => Err(unknown("trail role", other)),
+    }
 }
 
 fn severity_name(severity: Severity) -> &'static str {
