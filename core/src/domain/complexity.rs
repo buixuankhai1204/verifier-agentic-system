@@ -90,9 +90,35 @@ fn changed_lines(patch: &str) -> usize {
 }
 
 fn is_risky(path: &str) -> bool {
-    path.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| RISKY_WORDS.contains(&word))
+    path_words(path)
+        .iter()
+        .any(|word| RISKY_WORDS.contains(&word.as_str()))
+}
+
+fn path_words(path: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut previous_lower_or_digit = false;
+    for c in path.chars() {
+        if !c.is_alphanumeric() {
+            push_word(&mut words, &mut current);
+            previous_lower_or_digit = false;
+            continue;
+        }
+        if c.is_uppercase() && previous_lower_or_digit {
+            push_word(&mut words, &mut current);
+        }
+        current.extend(c.to_lowercase());
+        previous_lower_or_digit = c.is_lowercase() || c.is_numeric();
+    }
+    push_word(&mut words, &mut current);
+    words
+}
+
+fn push_word(words: &mut Vec<String>, current: &mut String) {
+    if !current.is_empty() {
+        words.push(std::mem::take(current));
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +224,13 @@ mod tests {
             Complexity::Medium
         );
         assert_eq!(rate(&[("src/tokens/mod.rs", Some(1))]), Complexity::Medium);
+        for path in [
+            "src/services/AuthService.ts",
+            "src/UserTokenStore.java",
+            "src/AuthContext.tsx",
+        ] {
+            assert_eq!(rate(&[(path, Some(1))]), Complexity::Medium, "{path}");
+        }
     }
 
     #[test]
