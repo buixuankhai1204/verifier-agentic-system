@@ -285,6 +285,7 @@ struct Judgement {
     confirmed: bool,
     unclear_intent: bool,
     reason: String,
+    #[serde(default)]
     trail: Vec<Quoted>,
     scenario: Option<String>,
 }
@@ -467,6 +468,7 @@ impl ReviewPasses {
         }
 
         let mut rejected = Vec::new();
+        let mut unchecked = 0;
         let mut confirmed = Vec::new();
         for chunk in chunks {
             if chunk.suspects.is_empty() {
@@ -484,7 +486,12 @@ impl ReviewPasses {
                     prompts::verdicts_schema(),
                 )
                 .await?;
-            let kept = judge(chunk.suspects, &judged.verdicts, &mut rejected);
+            let kept = judge(
+                chunk.suspects,
+                &judged.verdicts,
+                &mut rejected,
+                &mut unchecked,
+            );
             if !kept.is_empty() {
                 confirmed.push((chunk.material, kept));
             }
@@ -495,7 +502,6 @@ impl ReviewPasses {
             .filter_map(|diff| Some((diff.path, diff.patch?)))
             .collect();
         let mut moved = 0;
-        let mut unchecked = 0;
         let mut checked = Vec::new();
         for (material, kept) in confirmed {
             let mut findings = Vec::new();
@@ -643,21 +649,29 @@ fn judge(
     suspects: Vec<(usize, Suspect)>,
     verdicts: &[Judgement],
     rejected: &mut Vec<DroppedCandidate>,
+    unchecked: &mut usize,
 ) -> Vec<Confirmed<Quoted>> {
     let mut confirmed = Vec::new();
     for (id, suspect) in suspects {
         match evidence(id, verdicts) {
-            Ok((verdict, trail, scenario)) => confirmed.push(Confirmed {
-                id,
-                suspect: Suspect {
-                    caused_by: None,
-                    scenario: Some(scenario),
-                    ..suspect
-                },
-                unclear_intent: verdict.unclear_intent,
-                reason: verdict.reason.clone(),
-                trail,
-            }),
+            Ok((verdict, trail, scenario)) => {
+                *unchecked += verdict
+                    .trail
+                    .iter()
+                    .filter(|quoted| !quoted.is_usable())
+                    .count();
+                confirmed.push(Confirmed {
+                    id,
+                    suspect: Suspect {
+                        caused_by: None,
+                        scenario: Some(scenario),
+                        ..suspect
+                    },
+                    unclear_intent: verdict.unclear_intent,
+                    reason: verdict.reason.clone(),
+                    trail,
+                });
+            }
             Err(reason) => rejected.push(DroppedCandidate {
                 candidate: suspect.into_candidate(),
                 reason,
@@ -1286,6 +1300,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_verdict_without_a_trail_rejects_only_its_own_candidate() {
+        let mut bare = verdict(1, true);
+        bare.as_object_mut().unwrap().remove("trail");
+        let model = script(
+            vec![suspect("one"), suspect("two")],
+            Vec::new(),
+            vec![bare, verdict(2, true)],
+            vec![comment(2, "I see a panic.")],
+        );
+
+        let outcome = run(&model, &request()).await;
+
+        assert_eq!(outcome.findings.len(), 1);
+        assert_eq!(outcome.rejected[0].candidate.body, "one");
+        assert_eq!(
+            outcome.rejected[0].reason,
+            "confirmed without a trail and a scenario"
+        );
+    }
+
+    #[tokio::test]
     async fn eight_places_with_a_repository_path_are_kept_and_the_rest_are_cut() {
         let mut trail = vec![quoted("cause", "../secret", 1, "right", "total()")];
         trail.extend((1..=10).map(|line| quoted("through", "src/a.rs", line, "right", "total()")));
@@ -1344,7 +1379,20 @@ mod tests {
             "total(new)",
         )]);
 
-        placed(&model, holding(&head), SUM_PATCH).await.unwrap();
+        let mut reader = MockCodeReader::new();
+        reader
+            .expect_read_file()
+            .withf(|_, _, _, first_line| *first_line == 50)
+            .times(1)
+            .returning(move |_, _, _, first_line| {
+                let lines: Vec<&str> = head.lines().skip(first_line - 1).collect();
+                Ok(FileContent {
+                    text: lines.join("\n"),
+                    note: None,
+                })
+            });
+
+        placed(&model, reader, SUM_PATCH).await.unwrap();
 
         assert_eq!(lines_of(&written_trail(&model)), [json!(60)]);
     }
@@ -1449,11 +1497,23 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
+    fn listen() -> (
+        Logged,
+        (tracing::Dispatch, tracing::subscriber::DefaultGuard),
+    ) {
+        let logged = Logged::default();
+        let second_so_other_threads_never_cache_disinterest =
+            tracing::Dispatch::new(Logged::default());
+        let guard = tracing::subscriber::set_default(logged.clone());
+        (
+            logged,
+            (second_so_other_threads_never_cache_disinterest, guard),
+        )
+    }
+
     #[tokio::test]
     async fn moved_and_unchecked_places_are_counted_in_a_debug_log_without_paths_or_text() {
-        let logged = Logged::default();
-        let _every_thread_is_asked = tracing::Dispatch::new(Logged::default());
-        let _guard = tracing::subscriber::set_default(logged.clone());
+        let (logged, _listening) = listen();
 
         placed(&placing(both_sides()), holding(SUM_HEAD), SUM_PATCH)
             .await
@@ -1497,6 +1557,23 @@ mod tests {
         let outcome = run(&model, &patched(&patch)).await;
 
         assert_eq!(outcome.left_out, ["src/a.rs: diff too large to review"]);
+    }
+
+    #[tokio::test]
+    async fn a_place_with_a_bad_path_or_line_is_counted_unchecked_and_never_passed_on() {
+        let (logged, _listening) = listen();
+        let model = placing(vec![
+            quoted("cause", "../secret", 1, "right", "hidden()"),
+            quoted("through", "src/a.rs", 0, "right", "zeroth()"),
+            quoted("fix", "src/a.rs", 2, "right", "total(new)"),
+        ]);
+
+        placed(&model, holding(SUM_HEAD), SUM_PATCH).await.unwrap();
+
+        assert_eq!(lines_of(&written_trail(&model)), [json!(2)]);
+        let sent = model.material(7)["findings"].to_string();
+        assert!(!sent.contains("secret") && !sent.contains("zeroth"));
+        assert_eq!(logged.0.lock().unwrap()[1..], ["moved=0", "unchecked=2"]);
     }
 
     #[tokio::test]
