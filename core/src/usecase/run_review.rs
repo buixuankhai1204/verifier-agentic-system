@@ -11,7 +11,7 @@ use crate::domain::anchoring::{
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::complexity::{Complexity, FileChange};
 use crate::domain::finding::{Finding, Location, Placement, TrailRole, TrailStep, Verdict};
-use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
+use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons, numbered_lesson};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{Repository, Settings};
@@ -110,6 +110,7 @@ struct Examined {
     context: ReviewContext,
     outcome: PassOutcome,
     lessons_left_out: usize,
+    lessons_sent: Vec<Uuid>,
 }
 
 pub struct RunReview {
@@ -310,6 +311,7 @@ impl RunReview {
             context: request.context,
             outcome,
             lessons_left_out: lessons.left_out,
+            lessons_sent: lessons.ids,
         })
     }
 
@@ -415,7 +417,7 @@ impl RunReview {
         let findings = match examined {
             Ok(examined) => {
                 let coverage = coverage(&examined, report);
-                let findings = findings(review_id, examined.outcome);
+                let findings = findings(review_id, examined.outcome, &examined.lessons_sent);
                 review.complete(DraftContent {
                     summary: summary_of(&findings),
                     coverage,
@@ -494,7 +496,7 @@ fn coverage(examined: &Examined, report: &RunReport) -> Coverage {
     }
 }
 
-fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
+fn findings(review_id: Uuid, outcome: PassOutcome, lessons_sent: &[Uuid]) -> Vec<Finding> {
     let confirmed = outcome.findings.into_iter().map(|placed: PlacedFinding| {
         (
             placed.severity,
@@ -504,6 +506,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
             Some(placed.scenario),
             placed.body,
             placed.trail,
+            placed.lesson,
         )
     });
     let rejected = outcome
@@ -526,12 +529,13 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 candidate.scenario,
                 candidate.body,
                 trail,
+                candidate.lesson,
             )
         });
     confirmed
         .chain(rejected)
         .map(
-            |(severity, verdict, location, placement, scenario, body, trail)| Finding {
+            |(severity, verdict, location, placement, scenario, body, trail, lesson)| Finding {
                 id: Uuid::now_v7(),
                 review_id,
                 severity,
@@ -541,6 +545,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 scenario,
                 body,
                 trail,
+                lesson_id: numbered_lesson(lessons_sent, lesson),
             },
         )
         .collect()
@@ -724,13 +729,15 @@ mod tests {
     }
 
     fn candidates() -> Value {
-        let candidate = |body: &str| {
+        let candidate = |body: &str, lesson: u32| {
             json!({
                 "severity": "blocker", "location": place("src/a.rs", 1), "caused_by": null,
-                "scenario": "an empty list", "body": body,
+                "scenario": "an empty list", "body": body, "lesson": lesson,
             })
         };
-        json!({ "candidates": [candidate("panics"), candidate("is slow"), candidate("elsewhere")] })
+        json!({ "candidates": [
+            candidate("panics", 1), candidate("is slow", 1), candidate("elsewhere", 7),
+        ] })
     }
 
     fn verdicts() -> Value {
@@ -1190,9 +1197,10 @@ mod tests {
                 }
                 let items: Vec<Lesson> = known
                     .iter()
-                    .filter(|(found, _)| status.is_none_or(|wanted| wanted == *found))
-                    .map(|(status, text)| Lesson {
-                        id: Uuid::now_v7(),
+                    .zip(1..)
+                    .filter(|((found, _), _)| status.is_none_or(|wanted| wanted == *found))
+                    .map(|((status, text), number)| Lesson {
+                        id: Uuid::from_u128(number),
                         repository_id,
                         status: *status,
                         text: text.clone(),
@@ -1346,6 +1354,29 @@ mod tests {
             assert!(system.contains("totals are in cents"));
             assert!(!system.contains("still proposed") && !system.contains("long retired"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_finding_stores_the_lesson_its_number_names_and_an_unsent_number_stores_none() {
+        let ran = run(World {
+            lessons: vec![
+                (LessonStatus::Proposed, "still proposed".to_owned()),
+                (LessonStatus::Accepted, "totals are in cents".to_owned()),
+            ],
+            ..World::default()
+        })
+        .await;
+
+        let stored = |start: &str| {
+            ran.findings
+                .iter()
+                .find(|finding| finding.body.starts_with(start))
+                .unwrap()
+                .lesson_id
+        };
+        assert_eq!(stored("This panics."), Some(Uuid::from_u128(2)));
+        assert_eq!(stored("is slow"), Some(Uuid::from_u128(2)));
+        assert_eq!(stored("This loses the total."), None);
     }
 
     #[tokio::test]
@@ -1589,6 +1620,7 @@ mod tests {
             scenario: None,
             body: clean_text(body),
             trail: Vec::new(),
+            lesson_id: None,
         };
 
         let summary = summary_of(&[

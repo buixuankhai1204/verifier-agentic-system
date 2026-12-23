@@ -29,6 +29,7 @@ pub struct Candidate {
     pub scenario: Option<String>,
     pub body: String,
     pub trail: Vec<TrailStep>,
+    pub lesson: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub struct PlacedFinding {
     pub scenario: String,
     pub body: String,
     pub trail: Vec<TrailStep>,
+    pub lesson: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +193,7 @@ fn place(
         scenario: scenario.clone(),
         body: candidate.body.clone(),
         trail: candidate.trail.clone(),
+        lesson: candidate.lesson,
     })
 }
 
@@ -570,6 +573,7 @@ mod tests {
             scenario: Some("an empty list".to_owned()),
             body: body.to_owned(),
             trail: cause("src/a.rs", 11, DiffSide::Right),
+            lesson: None,
         }
     }
 

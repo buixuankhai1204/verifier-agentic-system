@@ -32,8 +32,8 @@ pub(super) async fn insert(
         let location = finding.location.as_ref();
         sqlx::query(
             "INSERT INTO findings (id, review_id, severity, verdict, rejection_reason, path, \
-             line, side, placement, scenario, body, trail) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             line, side, placement, scenario, body, trail, lesson_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(finding.id)
         .bind(finding.review_id)
@@ -47,6 +47,7 @@ pub(super) async fn insert(
         .bind(finding.scenario.as_deref())
         .bind(finding.body.as_str())
         .bind(stored_trail(&finding.trail)?)
+        .bind(finding.lesson_id)
         .execute(&mut *connection)
         .await?;
     }
@@ -165,6 +166,7 @@ fn read(row: &SqliteRow) -> Result<Finding, StoreError> {
         scenario: row.try_get("scenario")?,
         body: row.try_get("body")?,
         trail: trail(row.try_get("trail")?)?,
+        lesson_id: row.try_get("lesson_id")?,
     })
 }
 
