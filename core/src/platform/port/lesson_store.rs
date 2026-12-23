@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::domain::bug_fix::FixAttempt;
 use crate::domain::lesson::{Lesson, LessonStatus};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
@@ -71,6 +72,22 @@ pub trait LessonStore: Send + Sync {
         repository_id: Uuid,
         key: &str,
     ) -> Result<bool, StoreError>;
+
+    async fn fix_attempts(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        numbers: &[u64],
+    ) -> Result<Vec<FixAttempt>, StoreError>;
+
+    async fn record_fix_attempt(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        number: u64,
+        failures: u32,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
 
     async fn move_feedback_mark(
         &self,

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::bug_fix::FixAttempt;
 use pr_reviewer_core::domain::finding::{Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::lesson::{
     Evidence, EvidenceSource, InvalidLesson, Lesson, LessonOrigin, LessonStatus,
@@ -369,4 +370,38 @@ async fn a_lessons_origin_is_kept_and_may_be_unknown() {
         let read = store.lesson(tx.as_mut(), added.id).await.unwrap();
         assert_eq!(read, Some(added));
     }
+}
+
+#[tokio::test]
+async fn fix_attempts_add_up_and_keep_the_latest_time_for_each_fix() {
+    let (_directory, store, repository) = watching().await;
+
+    let mut tx = store.begin().await.unwrap();
+    for (number, failures, at) in [(7, 1, 1), (7, 0, 2), (7, 1, 3), (8, 0, 4), (9, 1, 5)] {
+        store
+            .record_fix_attempt(tx.as_mut(), repository, number, failures, day(at))
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let mut found = store
+        .fix_attempts(tx.as_mut(), repository, &[7, 8, 10])
+        .await
+        .unwrap();
+    let elsewhere = store
+        .fix_attempts(tx.as_mut(), Uuid::new_v4(), &[7])
+        .await
+        .unwrap();
+    found.sort_by_key(|tried| tried.number);
+
+    assert_eq!(
+        found,
+        [(7, 2, 3), (8, 0, 4)].map(|(number, attempts, at)| FixAttempt {
+            number,
+            attempts,
+            attempted_at: day(at),
+        })
+    );
+    assert!(elsewhere.is_empty());
 }

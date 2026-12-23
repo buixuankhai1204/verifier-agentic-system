@@ -24,6 +24,12 @@ what the model first wrote. `on_app_comment` marks what answers one of the app's
 Propose lessons only where the feedback or a correction shows how this project wants to be \
 reviewed.";
 
+pub const FIX: &str = "\
+This is one merged pull request that fixed a bug. `files` is its diff. `title`, `description`, \
+`comments` and `commits`, where present, are from people with write access. Propose at most one \
+lesson saying what went wrong and how a reviewer spots the same mistake in another change. \
+Return no lesson if a reviewer could not spot it.";
+
 pub fn schema() -> Value {
     json!({
         "type": "object",
