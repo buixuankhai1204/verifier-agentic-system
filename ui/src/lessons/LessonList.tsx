@@ -1,10 +1,10 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Repository } from '../settings/api';
 import { done, Status, type Outcome } from '../ui/Status';
 import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { Skeleton } from '../ui/Skeleton';
-import { useLoaded } from '../ui/useLoaded';
+import { useLoaded, useReloadOnShow } from '../ui/useLoaded';
 import { listLessons, type LessonStatus } from './api';
 import { LessonRow } from './LessonRow';
 import { Pages } from './Pages';
@@ -12,11 +12,17 @@ import { Pages } from './Pages';
 export function LessonList({
   repository,
   status,
+  shown,
+  held,
+  hold,
   busy,
   running,
 }: {
   repository: Repository;
   status: LessonStatus;
+  shown: boolean;
+  held: boolean;
+  hold: Dispatch<SetStateAction<number>>;
   busy: boolean;
   running: (change: 1 | -1) => void;
 }) {
@@ -29,6 +35,7 @@ export function LessonList({
     return found;
   }, [repository.id, status, page]);
   const { loaded, reload, retry } = useLoaded(load);
+  useReloadOnShow(shown, reload, held);
   const [outcome, setOutcome] = useState<Outcome>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -76,6 +83,7 @@ export function LessonList({
                 started={() => setOutcome(null)}
                 changed={changed}
                 running={running}
+                hold={hold}
               />
             ))}
           </ul>

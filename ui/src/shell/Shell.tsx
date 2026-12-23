@@ -78,7 +78,7 @@ export function Shell() {
           <Reviews />
         </div>
         <div hidden={view !== 'lessons'}>
-          <LessonsScreen />
+          <LessonsScreen shown={view === 'lessons'} />
         </div>
         <div hidden={view !== 'settings'}>
           <SettingsScreen />

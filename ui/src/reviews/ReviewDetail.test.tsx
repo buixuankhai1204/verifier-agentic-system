@@ -570,3 +570,30 @@ test.each([
     expect(screen.queryByRole('list', { name: 'Flow' })).not.toBeInTheDocument();
   },
 );
+
+test('a rejected candidate raised by a lesson shows the lesson', async () => {
+  await openWith(
+    finding({ rejectionReason: 'The caller holds the lock.', lesson: 'Expire every session.' }),
+  );
+
+  expect(screen.getByText('Lesson: Expire every session.')).toBeInTheDocument();
+});
+
+test('a comment raised by a lesson shows the lesson, also while it is edited, and others do not', async () => {
+  answer({
+    list_reviews: () => page([review()]),
+    list_findings: () =>
+      page([
+        finding({ id: 'a', body: 'Never expired.', lesson: 'Expire every session.' }),
+        finding({ id: 'b', body: 'Rename it.' }),
+      ]),
+  });
+  render(<Reviews />);
+  await openDetails();
+  await screen.findByText('Never expired.');
+  expect(screen.getAllByText(/^Lesson:/)).toHaveLength(1);
+
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]!);
+
+  expect(screen.getByText('Lesson: Expire every session.')).toBeInTheDocument();
+});

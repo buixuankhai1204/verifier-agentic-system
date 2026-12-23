@@ -28,6 +28,7 @@ export const finding = (changed: Partial<Finding> = {}): Finding => ({
   scenario: 'A stolen cookie works forever.',
   body: 'The session is never expired.',
   trail: [],
+  lesson: null,
   ...changed,
 });
 

@@ -13,7 +13,12 @@ const lesson = (text: string, status = 'proposed') => ({
     { source: 'reviewComment', reference: 'comment/9', author: 'mai', excerpt: 'Return early.' },
   ],
   createdAt: '2026-12-01T00:00:00Z',
+  origin: null as string | null,
+  record: { raised: 0, changed: 0, unchanged: 0, removed: 0 },
+  notHelping: false,
 });
+
+const results = (changed = 0, unchanged = 0, removed = 0) => ({ changed, unchanged, removed });
 
 const page = <T,>(items: T[], total = items.length, number = 1) => ({
   items,
@@ -25,7 +30,11 @@ const page = <T,>(items: T[], total = items.length, number = 1) => ({
 const watched = () => page([repository('web')]);
 
 async function show(handlers: Parameters<typeof answer>[0] = {}) {
-  const calls = answer({ list_repositories: watched, ...handlers });
+  const calls = answer({
+    list_repositories: watched,
+    comment_results: () => results(),
+    ...handlers,
+  });
   render(<LessonsScreen />);
   fireEvent.click(screen.getByRole('button', { name: 'Show lessons' }));
   return calls;
@@ -54,12 +63,16 @@ test('a proposed lesson is shown with its evidence and can be accepted', async (
 
   expect(await screen.findByText('No proposed lesson.')).toBeInTheDocument();
   expect(screen.getByRole('status')).toHaveTextContent('Lesson accepted.');
-  expect(screen.getByRole('heading', { level: 3 })).toHaveFocus();
+  expect(screen.getByRole('heading', { name: /^Proposed lessons of/ })).toHaveFocus();
   expect(calls).toContainEqual({ command: 'accept_lesson', args: { id: 'Use early returns' } });
 });
 
 test('nothing is loaded until the lessons are shown, and each showing loads again', async () => {
-  const calls = answer({ list_repositories: watched, ...listOf() });
+  const calls = answer({
+    list_repositories: watched,
+    comment_results: () => results(),
+    ...listOf(),
+  });
   render(<LessonsScreen />);
   expect(calls).toEqual([]);
 
@@ -70,6 +83,7 @@ test('nothing is loaded until the lessons are shown, and each showing loads agai
   await screen.findByText('No proposed lesson.');
 
   expect(calls.filter((call) => call.command === 'list_lessons')).toHaveLength(2);
+  expect(calls.filter((call) => call.command === 'comment_results')).toHaveLength(2);
 });
 
 test('each status filter asks for its own lessons and drops the previous list', async () => {
@@ -232,7 +246,9 @@ test('a lesson being accepted cannot be changed again', async () => {
   for (const name of ['Accept', 'Edit', 'Retire', 'Delete']) {
     expect(screen.getByRole('button', { name })).toBeDisabled();
   }
-  expect(calls.filter((call) => call.command !== 'list_repositories')).toHaveLength(2);
+  expect(
+    calls.filter((call) => !/^(list_repositories|comment_results)$/.test(call.command)),
+  ).toHaveLength(2);
 });
 
 test.each([
@@ -410,4 +426,123 @@ test('each lesson is a card with a chip for its status', async () => {
 
   const row = await screen.findByRole('listitem', { name: 'Use early returns' });
   expect(row.querySelector('.ui-card .ui-chip-success')).toHaveTextContent('Accepted');
+});
+
+test.each([
+  ['document', 'From project documents'],
+  ['feedback', 'From reviewer feedback'],
+  ['correction', 'From your corrections'],
+  ['fix', 'From a solved bug'],
+])('a lesson of origin %s says where it came from', async (origin, label) => {
+  await show({ list_lessons: () => page([{ ...lesson('a lesson'), origin }]) });
+
+  expect(await screen.findByRole('listitem', { name: 'a lesson' })).toHaveTextContent(label);
+});
+
+test('a lesson of unknown origin with no comments says only the latter', async () => {
+  await show(listOf(lesson('a lesson')));
+
+  const row = await screen.findByRole('listitem', { name: 'a lesson' });
+  expect(row).toHaveTextContent('Has not raised a comment yet.');
+  expect(row).not.toHaveTextContent('From ');
+  expect(row).not.toHaveTextContent('Not helping');
+});
+
+test('a lesson shows how its comments did', async () => {
+  await show({
+    list_lessons: () =>
+      page([
+        { ...lesson('many'), record: { raised: 7, changed: 3, unchanged: 2, removed: 1 } },
+        { ...lesson('one'), record: { raised: 1, changed: 1, unchanged: 0, removed: 0 } },
+      ]),
+  });
+
+  expect(await screen.findByRole('listitem', { name: 'many' })).toHaveTextContent(
+    'Raised 7 comments: 3 changed, 2 merged unchanged, 1 removed.',
+  );
+  expect(screen.getByRole('listitem', { name: 'one' })).toHaveTextContent(
+    'Raised 1 comment: 1 changed, 0 merged unchanged, 0 removed.',
+  );
+});
+
+test('a lesson that is not helping is marked and can be retired', async () => {
+  const calls = await show({
+    list_lessons: () => page([{ ...lesson('a lesson', 'accepted'), notHelping: true }]),
+    retire_lesson: () => lesson('a lesson', 'retired'),
+  });
+  const row = await screen.findByRole('listitem', { name: 'a lesson' });
+  expect(row).toHaveTextContent('Not helping');
+  expect(row).toHaveTextContent('removed or merged unchanged than changed');
+  expect(calls.map((call) => call.command)).not.toContain('retire_lesson');
+
+  fireEvent.click(within(row).getByRole('button', { name: 'Retire' }));
+
+  expect(await screen.findByText('Lesson retired.')).toBeInTheDocument();
+});
+
+test('the results of the repository are shown', async () => {
+  const calls = await show({ ...listOf(), comment_results: () => results(3, 2, 1) });
+
+  expect(
+    await screen.findByText(
+      'Last 6 comments with a result (up to 50): 3 changed, 2 merged unchanged, 1 removed.',
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('No comment has a result yet.')).not.toBeInTheDocument();
+  expect(calls).toContainEqual({ command: 'comment_results', args: { repositoryId: 'web' } });
+});
+
+test.each([
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+])('one settled comment is enough to fill the results (%i %i %i)', async (...counts) => {
+  await show({ ...listOf(), comment_results: () => results(...counts) });
+
+  expect(await screen.findByText(/^Last 1 comment with a result/)).toBeInTheDocument();
+});
+
+test('a repository with no settled comment says so', async () => {
+  await show(listOf());
+
+  expect(await screen.findByText('No comment has a result yet.')).toBeInTheDocument();
+});
+
+test('results that are still loading say so while the lessons are shown', async () => {
+  await show({ ...listOf(lesson('a lesson')), comment_results: never });
+
+  await screen.findByRole('listitem', { name: 'a lesson' });
+  expect(screen.getByText('Loading comment results…')).toBeInTheDocument();
+  expect(screen.queryByText('No comment has a result yet.')).not.toBeInTheDocument();
+});
+
+test('results that fail say why, keep the lessons and can be retried', async () => {
+  let attempts = 0;
+  await show({
+    ...listOf(lesson('a lesson')),
+    comment_results: () =>
+      (attempts += 1) === 1 ? Promise.reject('the database is locked') : results(1),
+  });
+  expect(await screen.findByRole('alert')).toHaveTextContent('the database is locked');
+  expect(screen.getByRole('listitem', { name: 'a lesson' })).toBeInTheDocument();
+
+  click('Try again');
+
+  expect(screen.getByRole('heading', { name: 'Comment results of acme/web' })).toHaveFocus();
+  expect(await screen.findByText(/^Last 1 comment with a result/)).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('choosing another repository drops the previous results', async () => {
+  await show({
+    list_repositories: () => page([repository('web'), repository('api')]),
+    ...listOf(),
+    comment_results: ({ repositoryId }) => (repositoryId === 'web' ? results(1) : never()),
+  });
+  await screen.findByText(/^Last 1 comment with a result/);
+
+  fireEvent.change(screen.getByLabelText('Lessons of'), { target: { value: 'api' } });
+
+  expect(screen.getByText('Loading comment results…')).toBeInTheDocument();
+  expect(screen.queryByText(/^Last 1 comment/)).not.toBeInTheDocument();
 });

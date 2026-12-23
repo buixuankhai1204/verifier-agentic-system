@@ -1,4 +1,11 @@
-import { useRef, useState, type SyntheticEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+  type SyntheticEvent,
+} from 'react';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Chip } from '../ui/Chip';
@@ -11,6 +18,8 @@ import {
   retireLesson,
   type Evidence,
   type Lesson,
+  type LessonOrigin,
+  type LessonRecord,
 } from './api';
 
 const sources: Record<Evidence['source'], string> = {
@@ -22,6 +31,21 @@ const sources: Record<Evidence['source'], string> = {
   commit: 'Commit',
 };
 
+const origins: Record<LessonOrigin, string> = {
+  document: 'From project documents',
+  feedback: 'From reviewer feedback',
+  correction: 'From your corrections',
+  fix: 'From a solved bug',
+};
+
+function trackRecord({ raised, changed, unchanged, removed }: LessonRecord) {
+  if (raised === 0) {
+    return 'Has not raised a comment yet.';
+  }
+  const comments = raised === 1 ? 'comment' : 'comments';
+  return `Raised ${raised} ${comments}: ${changed} changed, ${unchanged} merged unchanged, ${removed} removed.`;
+}
+
 type Mode = 'view' | 'edit' | 'delete';
 
 export function LessonRow({
@@ -29,11 +53,13 @@ export function LessonRow({
   started,
   changed,
   running,
+  hold,
 }: {
   lesson: Lesson;
   started: () => void;
   changed: (message: string, left: boolean) => void;
   running: (change: 1 | -1) => void;
+  hold: Dispatch<SetStateAction<number>>;
 }) {
   const [mode, setMode] = useState<Mode>('view');
   const [returnTo, setReturnTo] = useState<Mode>('view');
@@ -72,15 +98,23 @@ export function LessonRow({
   return (
     <li aria-label={lesson.text}>
       <Card>
-        <Chip tone={lesson.status === 'accepted' ? 'success' : 'neutral'}>
-          {lesson.status.charAt(0).toUpperCase() + lesson.status.slice(1)}
-        </Chip>
+        <div className="chips">
+          <Chip tone={lesson.status === 'accepted' ? 'success' : 'neutral'}>
+            {lesson.status.charAt(0).toUpperCase() + lesson.status.slice(1)}
+          </Chip>
+          {lesson.origin ? <Chip>{origins[lesson.origin]}</Chip> : null}
+          {lesson.notHelping ? <Chip tone="danger">Not helping</Chip> : null}
+        </div>
         <p ref={text} tabIndex={-1} className="lesson-text">
           {lesson.text}
         </p>
         <p className="muted">
           {lesson.path ? `Applies to ${lesson.path}` : 'Applies to every file'}
         </p>
+        <p className="muted">{trackRecord(lesson.record)}</p>
+        {lesson.notHelping ? (
+          <p>More of its comments were removed or merged unchanged than changed.</p>
+        ) : null}
         <ul className="evidence" aria-label="Evidence">
           {lesson.evidence.map((evidence, index) => (
             <li key={index}>
@@ -143,6 +177,7 @@ export function LessonRow({
           <EditLesson
             lesson={lesson}
             busy={busy}
+            hold={hold}
             cancel={close}
             save={(edited, path) =>
               void act(
@@ -187,14 +222,21 @@ function EditLesson({
   busy,
   save,
   cancel,
+  hold,
 }: {
   lesson: Lesson;
   busy: boolean;
+  hold: Dispatch<SetStateAction<number>>;
   save: (text: string, path: string) => void;
   cancel: () => void;
 }) {
   const [text, setText] = useState(lesson.text);
   const [path, setPath] = useState(lesson.path ?? '');
+
+  useEffect(() => {
+    hold((open) => open + 1);
+    return () => hold((open) => open - 1);
+  }, [hold]);
 
   function submit(event: SyntheticEvent) {
     event.preventDefault();
