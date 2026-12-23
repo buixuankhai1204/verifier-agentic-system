@@ -8,6 +8,7 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::{SqliteStore, connection, integer, reviews};
+use crate::domain::bug_fix::FixAttempt;
 use crate::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonOrigin, LessonStatus};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
@@ -211,6 +212,47 @@ impl LessonStore for SqliteStore {
         Ok(inserted.rows_affected() == 1)
     }
 
+    async fn fix_attempts(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        numbers: &[u64],
+    ) -> Result<Vec<FixAttempt>, StoreError> {
+        sqlx::query(
+            "SELECT number, attempts, attempted_at FROM fix_attempts \
+             WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))",
+        )
+        .bind(repository_id)
+        .bind(serde_json::json!(numbers).to_string())
+        .fetch_all(connection(tx)?)
+        .await?
+        .iter()
+        .map(fix_attempt)
+        .collect()
+    }
+
+    async fn record_fix_attempt(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        number: u64,
+        failures: u32,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO fix_attempts (repository_id, number, attempts, attempted_at) \
+             VALUES (?, ?, ?, ?) ON CONFLICT (repository_id, number) DO UPDATE SET \
+             attempts = attempts + excluded.attempts, attempted_at = excluded.attempted_at",
+        )
+        .bind(repository_id)
+        .bind(integer::<_, i64>(number)?)
+        .bind(i64::from(failures))
+        .bind(at)
+        .execute(connection(tx)?)
+        .await?;
+        Ok(())
+    }
+
     async fn move_feedback_mark(
         &self,
         tx: &mut Tx,
@@ -297,6 +339,14 @@ fn correction(row: &SqliteRow) -> Result<Correction, StoreError> {
         path: row.try_get("path")?,
         body: row.try_get("body")?,
         original_body: row.try_get("original_body")?,
+    })
+}
+
+fn fix_attempt(row: &SqliteRow) -> Result<FixAttempt, StoreError> {
+    Ok(FixAttempt {
+        number: integer(row.try_get::<i64, _>("number")?)?,
+        attempts: integer(row.try_get::<i64, _>("attempts")?)?,
+        attempted_at: row.try_get("attempted_at")?,
     })
 }
 
