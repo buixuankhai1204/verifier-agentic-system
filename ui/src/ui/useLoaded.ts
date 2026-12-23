@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type Loaded<T> =
   { status: 'loading' } | { status: 'failed'; reason: string } | { status: 'ready'; value: T };
@@ -25,4 +25,15 @@ export function useLoaded<T>(load: () => Promise<T>) {
   };
 
   return { loaded, reload, retry };
+}
+
+export function useReloadOnShow(shown: boolean, reload: () => void) {
+  const wasShown = useRef(shown);
+
+  useEffect(() => {
+    if (shown && !wasShown.current) {
+      reload();
+    }
+    wasShown.current = shown;
+  }, [shown, reload]);
 }

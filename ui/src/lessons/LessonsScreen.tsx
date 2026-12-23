@@ -4,7 +4,7 @@ import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { Skeleton } from '../ui/Skeleton';
-import { useLoaded } from '../ui/useLoaded';
+import { useLoaded, useReloadOnShow } from '../ui/useLoaded';
 import { commentResults, type CommentResults, type LessonStatus } from './api';
 import { LessonList } from './LessonList';
 import { Pages } from './Pages';
@@ -16,7 +16,7 @@ const statuses: [LessonStatus, string][] = [
   ['retired', 'Retired'],
 ];
 
-export function LessonsScreen() {
+export function LessonsScreen({ shown = true }: { shown?: boolean }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -29,13 +29,13 @@ export function LessonsScreen() {
             {open ? 'Hide lessons' : 'Show lessons'}
           </Button>
         </div>
-        {open ? <ByRepository /> : null}
+        {open ? <ByRepository shown={shown} /> : null}
       </section>
     </div>
   );
 }
 
-function ByRepository() {
+function ByRepository({ shown }: { shown: boolean }) {
   const [page, setPage] = useState(1);
   const load = useCallback(() => listRepositories(page), [page]);
   const { loaded, retry } = useLoaded(load);
@@ -58,17 +58,19 @@ function ByRepository() {
       />
     );
   }
-  return <Chosen found={loaded.value} page={page} show={setPage} />;
+  return <Chosen found={loaded.value} page={page} show={setPage} shown={shown} />;
 }
 
 function Chosen({
   found,
   page,
   show,
+  shown,
 }: {
   found: Page<Repository>;
   page: number;
   show: (next: number) => void;
+  shown: boolean;
 }) {
   const [picked, setPicked] = useState('');
   const [status, setStatus] = useState<LessonStatus>('proposed');
@@ -104,7 +106,7 @@ function Chosen({
           select.current?.focus();
         }}
       />
-      {repository ? <Results key={repository.id} repository={repository} /> : null}
+      {repository ? <Results key={repository.id} repository={repository} shown={shown} /> : null}
       <div className="actions" role="group" aria-label="Lesson status">
         {statuses.map(([value, name]) => (
           <Button
@@ -123,6 +125,7 @@ function Chosen({
           key={`${repository.id}:${status}`}
           repository={repository}
           status={status}
+          shown={shown}
           busy={busy}
           running={(change) => setRunning((count) => count + change)}
         />
@@ -131,9 +134,10 @@ function Chosen({
   );
 }
 
-function Results({ repository }: { repository: Repository }) {
+function Results({ repository, shown }: { repository: Repository; shown: boolean }) {
   const load = useCallback(() => commentResults(repository.id), [repository.id]);
-  const { loaded, retry } = useLoaded(load);
+  const { loaded, reload, retry } = useLoaded(load);
+  useReloadOnShow(shown, reload);
   const heading = useRef<HTMLHeadingElement>(null);
 
   return (

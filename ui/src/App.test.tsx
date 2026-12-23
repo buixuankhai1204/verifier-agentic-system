@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { App } from './App';
-import { answer } from './settings/testing';
+import { answer, repository } from './settings/testing';
 
 test('reviews is the default view and the navigation marks it as current', async () => {
   answer();
@@ -98,6 +98,48 @@ test('a later navigation click does not move focus back to a checklist field', a
 
   expect(screen.getByLabelText('Owner')).not.toHaveFocus();
   expect(screen.getByRole('main')).toHaveFocus();
+});
+
+test('opening lessons again reads the lessons and results again, not on leaving', async () => {
+  let reads = 0;
+  const calls = answer({
+    list_repositories: () => ({ items: [repository('web')], total: 1, page: 1, perPage: 20 }),
+    list_lessons: () => {
+      const lesson = {
+        id: 'one',
+        repositoryId: 'web',
+        status: 'proposed',
+        text: reads ? 'After the scan' : 'Before the scan',
+        path: null,
+        evidence: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        origin: null,
+        record: { raised: reads, changed: reads, unchanged: 0, removed: 0 },
+        notHelping: false,
+      };
+      return { items: [lesson], total: 1, page: 1, perPage: 20 };
+    },
+    comment_results: () => ({ changed: reads, unchanged: 0, removed: 0 }),
+  });
+  const made = () =>
+    calls.filter((call) => ['list_lessons', 'comment_results'].includes(call.command)).length;
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Show lessons' }));
+  await screen.findByRole('listitem', { name: 'Before the scan' });
+  await screen.findByText('No comment has a result yet.');
+
+  fireEvent.click(within(nav).getByRole('button', { name: 'Reviews' }));
+  reads = 1;
+  expect(made()).toBe(2);
+  fireEvent.click(within(nav).getByRole('button', { name: 'Lessons' }));
+
+  expect(await screen.findByRole('listitem', { name: 'After the scan' })).toHaveTextContent(
+    'Raised 1 comment',
+  );
+  expect(await screen.findByText(/^Last 1 comment with a result/)).toBeInTheDocument();
+  expect(made()).toBe(4);
 });
 
 function holdSecondRead() {

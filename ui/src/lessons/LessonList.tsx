@@ -4,7 +4,7 @@ import { done, Status, type Outcome } from '../ui/Status';
 import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { Skeleton } from '../ui/Skeleton';
-import { useLoaded } from '../ui/useLoaded';
+import { useLoaded, useReloadOnShow } from '../ui/useLoaded';
 import { listLessons, type LessonStatus } from './api';
 import { LessonRow } from './LessonRow';
 import { Pages } from './Pages';
@@ -12,11 +12,13 @@ import { Pages } from './Pages';
 export function LessonList({
   repository,
   status,
+  shown,
   busy,
   running,
 }: {
   repository: Repository;
   status: LessonStatus;
+  shown: boolean;
   busy: boolean;
   running: (change: 1 | -1) => void;
 }) {
@@ -29,6 +31,7 @@ export function LessonList({
     return found;
   }, [repository.id, status, page]);
   const { loaded, reload, retry } = useLoaded(load);
+  useReloadOnShow(shown, reload);
   const [outcome, setOutcome] = useState<Outcome>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
