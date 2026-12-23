@@ -5,7 +5,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetry } from '../ui/ErrorRetry';
 import { Skeleton } from '../ui/Skeleton';
 import { useLoaded } from '../ui/useLoaded';
-import type { LessonStatus } from './api';
+import { commentResults, type CommentResults, type LessonStatus } from './api';
 import { LessonList } from './LessonList';
 import { Pages } from './Pages';
 import './lessons.css';
@@ -104,6 +104,7 @@ function Chosen({
           select.current?.focus();
         }}
       />
+      {repository ? <Results key={repository.id} repository={repository} /> : null}
       <div className="actions" role="group" aria-label="Lesson status">
         {statuses.map(([value, name]) => (
           <Button
@@ -127,5 +128,52 @@ function Chosen({
         />
       ) : null}
     </>
+  );
+}
+
+function Results({ repository }: { repository: Repository }) {
+  const load = useCallback(() => commentResults(repository.id), [repository.id]);
+  const { loaded, retry } = useLoaded(load);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  return (
+    <>
+      <h3 ref={heading} tabIndex={-1}>
+        Comment results of {repository.owner}/{repository.name}
+      </h3>
+      {loaded.status === 'loading' ? <Skeleton label="Loading comment results…" lines={1} /> : null}
+      {loaded.status === 'failed' ? (
+        <ErrorRetry
+          reason={loaded.reason}
+          retry={() => {
+            retry();
+            heading.current?.focus();
+          }}
+        />
+      ) : null}
+      {loaded.status === 'ready' ? <Settled {...loaded.value} /> : null}
+    </>
+  );
+}
+
+function Settled({ changed, unchanged, removed }: CommentResults) {
+  const settled = changed + unchanged + removed;
+  if (settled === 0) {
+    return (
+      <EmptyState
+        message="No comment has a result yet."
+        action={
+          <p className="muted">
+            A comment gets one when you remove it from a draft, or when its pull request is merged.
+          </p>
+        }
+      />
+    );
+  }
+  return (
+    <p>
+      Last {settled} {settled === 1 ? 'comment' : 'comments'} with a result (up to 50): {changed}{' '}
+      changed, {unchanged} merged unchanged, {removed} removed.
+    </p>
   );
 }

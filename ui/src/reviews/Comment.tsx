@@ -205,6 +205,7 @@ export function Candidate({
       </p>
       {body ? <p className="text">{finding.body}</p> : null}
       {finding.scenario ? <p className="text muted">Scenario: {finding.scenario}</p> : null}
+      {finding.lesson ? <p className="text muted">Lesson: {finding.lesson}</p> : null}
       {finding.rejectionReason === null && finding.trail.length > 0 ? (
         <Flow trail={finding.trail} />
       ) : null}

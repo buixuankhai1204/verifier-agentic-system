@@ -1,12 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { capture, inTurn, mockIpc, pending, rejects, type IpcResponses } from './support/evidence';
-import { lesson, lessonPage, watchedRepository } from './support/lessons';
+import { commentResults, lesson, lessonPage, watchedRepository } from './support/lessons';
 import { emptySettings } from './support/settings';
 
 async function open(page: Page, responses: IpcResponses) {
   await mockIpc(page, {
     ...emptySettings,
     list_repositories: watchedRepository,
+    comment_results: commentResults(),
     ...responses,
   });
   await page.goto('/');
@@ -172,3 +173,91 @@ for (const scheme of ['light', 'dark'] as const) {
     });
   });
 }
+
+const tracked = (changed: object) => ({ ...lesson('accepted'), ...changed });
+
+async function openAccepted(page: Page, responses: IpcResponses) {
+  await open(page, responses);
+  await page.getByRole('button', { name: 'Accepted' }).click();
+  await expect(page.getByRole('heading', { name: /^Accepted lessons of/ })).toBeVisible();
+}
+
+test('a lesson shows where it came from', async ({ page }) => {
+  await openAccepted(page, { list_lessons: lessonPage(tracked({ origin: 'fix' })) });
+
+  await expect(page.getByText('From a solved bug')).toBeVisible();
+  await shot(page, 'lessons-origin');
+});
+
+test('a lesson shows how its comments did', async ({ page }) => {
+  await openAccepted(page, {
+    list_lessons: lessonPage(
+      tracked({
+        origin: 'correction',
+        record: { raised: 7, changed: 4, unchanged: 2, removed: 1 },
+      }),
+    ),
+  });
+
+  await expect(page.getByText('Raised 7 comments: 4 changed')).toBeVisible();
+  await shot(page, 'lessons-record');
+});
+
+test('a lesson that is not helping is marked at 375 px', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await openAccepted(page, {
+    list_lessons: lessonPage(
+      tracked({
+        record: { raised: 6, changed: 1, unchanged: 3, removed: 2 },
+        notHelping: true,
+      }),
+    ),
+  });
+
+  await expect(page.getByText('Not helping')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retire', exact: true })).toBeVisible();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBe(0);
+  await shot(page, 'lessons-not-helping');
+});
+
+test('the results of a repository are shown', async ({ page }) => {
+  await openAccepted(page, {
+    list_lessons: lessonPage(tracked({})),
+    comment_results: commentResults(12, 5, 3),
+  });
+
+  await expect(page.getByText('Last 20 comments with a result')).toBeVisible();
+  await shot(page, 'lessons-results');
+});
+
+test('a repository without results says so', async ({ page }) => {
+  await openAccepted(page, { list_lessons: lessonPage(tracked({})) });
+
+  await expect(page.getByText('No comment has a result yet.')).toBeVisible();
+  await shot(page, 'lessons-results-empty');
+});
+
+test('lessons that cannot be read say why', async ({ page }) => {
+  await open(page, {
+    list_lessons: rejects('the database is locked'),
+    comment_results: commentResults(2, 1, 0),
+  });
+
+  await expect(page.getByRole('alert')).toHaveText('the database is locked');
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await shot(page, 'lessons-error');
+});
+
+test('results that cannot be read say why', async ({ page }) => {
+  await openAccepted(page, {
+    list_lessons: lessonPage(tracked({})),
+    comment_results: rejects('the database is locked'),
+  });
+
+  await expect(page.getByRole('alert')).toHaveText('the database is locked');
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await shot(page, 'lessons-results-failed');
+});

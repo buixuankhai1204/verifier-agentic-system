@@ -48,6 +48,7 @@ export interface Finding {
   scenario: string | null;
   body: string;
   trail: TrailStep[];
+  lesson: string | null;
 }
 
 export interface RepositoryScan {
