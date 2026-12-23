@@ -107,6 +107,7 @@ Check your own diff for each; every miss costs a full round.
   changed flow, or write "No runtime flow changes". Any diagram must pass
   `python3 scripts/check-diagrams.py --stdin pr.md --mode conform --format md --title "Diagram vs code" < <body file>`,
   and its table goes under the diagram.
+- Other implementers share the scratch directory: put the task or issue number in every temporary file name.
 - `python3 scripts/check-pr-body.py --head <branch> --body-file <file>` must pass.
 - Epic task: `gh pr create --base epic/<id> --head <branch> --label task --title "[<id>/T<k>] <summary>" --body-file <file>`.
   Issue: `gh pr create --base main --head <branch> --title "<the fix in plain words>" --body-file <file>`
