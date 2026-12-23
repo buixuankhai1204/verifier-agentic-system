@@ -260,6 +260,7 @@ async fn draft(store: &SqliteStore, repository_id: Uuid, number: u64, bodies: &[
             scenario: None,
             body: (*body).to_owned(),
             trail: Vec::new(),
+            lesson_id: None,
         })
         .collect();
     let mut tx = store.begin().await.unwrap();

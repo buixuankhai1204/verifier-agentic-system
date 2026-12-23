@@ -72,4 +72,5 @@ pub struct Finding {
     pub scenario: Option<String>,
     pub body: String,
     pub trail: Vec<TrailStep>,
+    pub lesson_id: Option<Uuid>,
 }
