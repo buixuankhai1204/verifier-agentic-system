@@ -113,6 +113,7 @@ impl Shell {
             scenario: Some("an empty list".to_owned()),
             body: body.to_owned(),
             trail: Vec::new(),
+            lesson_id: None,
         };
         let step = |role, path: &str, line, side, checked| TrailStep {
             role,

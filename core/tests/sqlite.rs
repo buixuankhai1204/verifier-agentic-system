@@ -546,6 +546,7 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
             trail_step(TrailRole::Through, "src/b.rs", 7, DiffSide::Right, true),
             trail_step(TrailRole::Breaks, "src/a.rs", 1, DiffSide::Right, false),
         ],
+        lesson_id: Some(Uuid::new_v4()),
     };
     let findings = [
         anchored.clone(),
@@ -559,6 +560,7 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
             placement: Placement::Summary,
             scenario: None,
             trail: Vec::new(),
+            lesson_id: None,
             ..anchored.clone()
         },
         Finding {
@@ -1077,6 +1079,7 @@ async fn an_install_from_before_learning_reads_its_findings_and_lessons_unchange
         scenario: Some("When it is empty.".to_owned()),
         body: "Old.".to_owned(),
         trail: Vec::new(),
+        lesson_id: None,
     };
     let lesson = Lesson {
         id: Uuid::new_v4(),

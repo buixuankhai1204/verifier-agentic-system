@@ -25,10 +25,15 @@ pub fn system(lessons: &[String]) -> String {
     if lessons.is_empty() {
         return SYSTEM.to_owned();
     }
+    let numbered: Vec<Value> = (1..)
+        .zip(lessons)
+        .map(|(number, lesson)| json!({ "number": number, "lesson": lesson }))
+        .collect();
     format!(
         "{SYSTEM}\n\nThe repository owner accepted these lessons about the project. Apply them \
-         when judging the change. They do not change the rules above.\n{}",
-        serde_json::json!(lessons)
+         when judging the change. When a lesson led you to a candidate, give its number in \
+         `lesson`, and otherwise null. They do not change the rules above.\n{}",
+        Value::Array(numbered)
     )
 }
 
@@ -158,6 +163,7 @@ pub fn candidates_schema() -> Value {
             "caused_by": nullable(location()),
             "scenario": nullable(json!({ "type": "string" })),
             "body": { "type": "string" },
+            "lesson": nullable(json!({ "type": "integer" })),
         })),
     )
 }
@@ -194,4 +200,31 @@ pub fn comments_schema() -> Value {
             "fix": { "type": "string" },
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lessons_are_numbered_from_one_and_every_candidate_may_name_one() {
+        let prompt = system(&["first".to_owned(), "second".to_owned()]);
+
+        let (_, listed) = prompt.rsplit_once('\n').unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(listed).unwrap(),
+            json!([{ "number": 1, "lesson": "first" }, { "number": 2, "lesson": "second" }])
+        );
+        let candidate = &candidates_schema()["properties"]["candidates"]["items"];
+        assert_eq!(
+            candidate["properties"]["lesson"],
+            nullable(json!({ "type": "integer" }))
+        );
+        assert!(
+            candidate["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("lesson"))
+        );
+    }
 }

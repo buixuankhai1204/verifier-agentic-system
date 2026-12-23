@@ -107,6 +107,7 @@ pub fn path_glob(path: Option<&str>) -> Result<Option<String>, InvalidLesson> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChosenLessons {
     pub texts: Vec<String>,
+    pub ids: Vec<Uuid>,
     pub left_out: usize,
 }
 
@@ -124,11 +125,16 @@ pub fn choose_lessons(lessons: &[Lesson], changed_paths: &[&str]) -> ChosenLesso
             Some(left) => {
                 room = left;
                 chosen.texts.push(lesson.text.clone());
+                chosen.ids.push(lesson.id);
             }
             None => chosen.left_out += 1,
         }
     }
     chosen
+}
+
+pub fn numbered_lesson(sent: &[Uuid], number: Option<usize>) -> Option<Uuid> {
+    sent.get(number?.checked_sub(1)?).copied()
 }
 
 #[cfg(test)]
@@ -161,7 +167,19 @@ mod tests {
         let chosen = choose_lessons(&lessons, &["core/src/lib.rs"]);
 
         assert_eq!(chosen.texts, ["core", "general"]);
+        assert_eq!(chosen.ids, [lessons[3].id, lessons[2].id]);
         assert_eq!(chosen.left_out, 0);
+    }
+
+    #[test]
+    fn a_lesson_number_counts_the_sent_lessons_from_one_and_nothing_else_names_a_lesson() {
+        let sent = [Uuid::from_u128(1), Uuid::from_u128(2)];
+
+        assert_eq!(numbered_lesson(&sent, Some(1)), Some(sent[0]));
+        assert_eq!(numbered_lesson(&sent, Some(2)), Some(sent[1]));
+        assert_eq!(numbered_lesson(&sent, Some(0)), None);
+        assert_eq!(numbered_lesson(&sent, Some(3)), None);
+        assert_eq!(numbered_lesson(&sent, None), None);
     }
 
     #[test]
