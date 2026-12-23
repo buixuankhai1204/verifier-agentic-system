@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use pr_reviewer_core::domain::pagination::{DEFAULT_PER_PAGE, PageRequest};
 use pr_reviewer_core::platform::port::code_host::CodeHost;
+use pr_reviewer_core::platform::port::lesson_store::LessonStore;
 use pr_reviewer_core::platform::port::secret_store::SecretStore;
 use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
@@ -33,6 +34,7 @@ impl ReviewFlows {
         transactor: Arc<dyn Transactor>,
         store: Arc<dyn Store>,
         steps: Arc<dyn StepLog>,
+        lessons: Arc<dyn LessonStore>,
     ) -> Self {
         Self {
             list_reviews: ListReviews {
@@ -42,6 +44,7 @@ impl ReviewFlows {
             list_findings: ListFindings {
                 transactor: transactor.clone(),
                 store: store.clone(),
+                lessons: lessons.clone(),
             },
             list_review_steps: ListReviewSteps {
                 transactor: transactor.clone(),
@@ -51,6 +54,7 @@ impl ReviewFlows {
             edit_comment: EditComment {
                 transactor: transactor.clone(),
                 store: store.clone(),
+                lessons,
             },
             remove_comment: RemoveComment {
                 transactor: transactor.clone(),

@@ -390,8 +390,9 @@ impl RunReview {
                 break;
             }
         }
+        let records = self.lessons.lesson_records(&mut *tx, repository_id).await?;
         tx.commit().await?;
-        Ok(choose_lessons(&accepted, changed_paths))
+        Ok(choose_lessons(&accepted, &records, changed_paths))
     }
 
     async fn record(
@@ -597,7 +598,7 @@ mod tests {
     use super::*;
     use crate::domain::complexity::Complexity;
     use crate::domain::finding::{DiffSide, Severity};
-    use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
+    use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, LessonRecord, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
     use crate::domain::review_step::{NewStep, StepInsert};
@@ -891,6 +892,7 @@ mod tests {
         fetch_fault: Fault<CodeReaderError>,
         lessons: Vec<(LessonStatus, String)>,
         lessons_unreadable: bool,
+        not_helping: Vec<u128>,
         smart_routing: bool,
         model_low: &'static str,
         model_high: &'static str,
@@ -917,6 +919,7 @@ mod tests {
                 fetch_fault: None,
                 lessons: Vec::new(),
                 lessons_unreadable: false,
+                not_helping: Vec::new(),
                 smart_routing: false,
                 model_low: "",
                 model_high: "",
@@ -1216,6 +1219,19 @@ mod tests {
                     request,
                 })
             });
+        let not_helping = world.not_helping.clone();
+        let during = open.clone();
+        lessons.expect_lesson_records().returning(move |_, _| {
+            assert_eq!(during.0.load(Ordering::SeqCst), 1, "one transaction");
+            let record = LessonRecord {
+                removed: 3,
+                ..LessonRecord::default()
+            };
+            Ok(not_helping
+                .iter()
+                .map(|number| (Uuid::from_u128(*number), record))
+                .collect())
+        });
         let systems = Arc::new(Mutex::new(Vec::new()));
         let served = Arc::new(Mutex::new(Vec::new()));
         let requested = Arc::new(Mutex::new(Vec::new()));
@@ -1353,6 +1369,26 @@ mod tests {
             assert!(system.starts_with(prompts::SYSTEM));
             assert!(system.contains("totals are in cents"));
             assert!(!system.contains("still proposed") && !system.contains("long retired"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lesson_that_is_not_helping_reaches_the_prompt_after_the_others() {
+        let ran = run(World {
+            lessons: vec![
+                (LessonStatus::Accepted, "weak advice".to_owned()),
+                (LessonStatus::Accepted, "totals are in cents".to_owned()),
+            ],
+            not_helping: vec![1],
+            ..World::default()
+        })
+        .await;
+
+        assert!(!ran.systems.is_empty());
+        for system in &ran.systems {
+            assert!(
+                system.find("totals are in cents").unwrap() < system.find("weak advice").unwrap()
+            );
         }
     }
 

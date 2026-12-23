@@ -187,6 +187,7 @@ impl App {
         EditComment {
             transactor: self.store.clone(),
             store: self.store.clone(),
+            lessons: self.store.clone(),
         }
     }
 

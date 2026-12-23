@@ -1,14 +1,17 @@
 use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
-    DiffSide, Finding, Placement, Severity, TrailRole, TrailStep, Verdict,
+    DiffSide, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
-use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
+use pr_reviewer_core::domain::lesson::{
+    CommentResults, Evidence, EvidenceSource, LessonOrigin, LessonRecord, LessonStatus,
+};
 use pr_reviewer_core::domain::pagination::Page;
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{Review, ReviewStatus};
 use pr_reviewer_core::domain::review_step::{ReviewStep, StepPage};
-use pr_reviewer_core::usecase::reviews::ListedReview;
+use pr_reviewer_core::usecase::lessons::ListedLesson;
+use pr_reviewer_core::usecase::reviews::{ListedFinding, ListedReview};
 use pr_reviewer_core::usecase::scan::{RepositoryScan, ScanStatus};
 use pr_reviewer_core::usecase::settings::{ProviderOption, SavedTokens};
 use serde::{Deserialize, Serialize};
@@ -267,6 +270,7 @@ pub struct FindingResponse {
     scenario: Option<String>,
     body: String,
     trail: Vec<TrailStepResponse>,
+    lesson: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -314,8 +318,8 @@ impl From<TrailStep> for TrailStepResponse {
     }
 }
 
-impl From<Finding> for FindingResponse {
-    fn from(finding: Finding) -> Self {
+impl From<ListedFinding> for FindingResponse {
+    fn from(ListedFinding { finding, lesson }: ListedFinding) -> Self {
         let (path, line, side) = match finding.location {
             Some(location) => (
                 Some(location.path),
@@ -342,6 +346,7 @@ impl From<Finding> for FindingResponse {
             scenario: finding.scenario,
             body: finding.body,
             trail: finding.trail.into_iter().map(Into::into).collect(),
+            lesson,
         }
     }
 }
@@ -520,6 +525,64 @@ impl From<Evidence> for EvidenceResponse {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub enum LessonOriginResponse {
+    Document,
+    Feedback,
+    Correction,
+    Fix,
+}
+
+impl From<LessonOrigin> for LessonOriginResponse {
+    fn from(origin: LessonOrigin) -> Self {
+        match origin {
+            LessonOrigin::Document => Self::Document,
+            LessonOrigin::Feedback => Self::Feedback,
+            LessonOrigin::Correction => Self::Correction,
+            LessonOrigin::Fix => Self::Fix,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonRecordResponse {
+    raised: u64,
+    changed: u64,
+    unchanged: u64,
+    removed: u64,
+}
+
+impl From<LessonRecord> for LessonRecordResponse {
+    fn from(record: LessonRecord) -> Self {
+        Self {
+            raised: record.raised,
+            changed: record.changed,
+            unchanged: record.unchanged,
+            removed: record.removed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentResultsResponse {
+    changed: u64,
+    unchanged: u64,
+    removed: u64,
+}
+
+impl From<CommentResults> for CommentResultsResponse {
+    fn from(results: CommentResults) -> Self {
+        Self {
+            changed: results.changed,
+            unchanged: results.unchanged,
+            removed: results.removed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LessonResponse {
     id: Uuid,
     repository_id: Uuid,
@@ -528,10 +591,13 @@ pub struct LessonResponse {
     path: Option<String>,
     evidence: Vec<EvidenceResponse>,
     created_at: String,
+    origin: Option<LessonOriginResponse>,
+    record: LessonRecordResponse,
+    not_helping: bool,
 }
 
-impl From<Lesson> for LessonResponse {
-    fn from(lesson: Lesson) -> Self {
+impl From<ListedLesson> for LessonResponse {
+    fn from(ListedLesson { lesson, record }: ListedLesson) -> Self {
         Self {
             id: lesson.id,
             repository_id: lesson.repository_id,
@@ -540,6 +606,9 @@ impl From<Lesson> for LessonResponse {
             path: lesson.path,
             evidence: lesson.evidence.into_iter().map(Into::into).collect(),
             created_at: lesson.created_at.to_rfc3339(),
+            origin: lesson.origin.map(Into::into),
+            not_helping: record.not_helping(),
+            record: record.into(),
         }
     }
 }

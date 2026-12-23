@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::domain::bug_fix::FixAttempt;
-use crate::domain::lesson::{Lesson, LessonStatus};
+use crate::domain::lesson::{CommentResults, Lesson, LessonRecord, LessonStatus};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
 use crate::platform::port::store::{StoreError, Tx};
@@ -44,6 +44,18 @@ pub trait LessonStore: Send + Sync {
         status: Option<LessonStatus>,
         page: PageRequest,
     ) -> Result<Page<Lesson>, StoreError>;
+
+    async fn lesson_records(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+    ) -> Result<HashMap<Uuid, LessonRecord>, StoreError>;
+
+    async fn comment_results(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+    ) -> Result<CommentResults, StoreError>;
 
     async fn posted_reviews(
         &self,

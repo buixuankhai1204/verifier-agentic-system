@@ -9,6 +9,7 @@ use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
+use pr_reviewer_core::domain::lesson::{Lesson, LessonStatus};
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
 use pr_reviewer_core::domain::review::{
@@ -22,6 +23,7 @@ use pr_reviewer_core::platform::port::ai_providers::AiProviders;
 use pr_reviewer_core::platform::port::code_reader::{
     CodeReader, CodeReaderError, CommitId, FileContent, Listing, RemoteRepository, SearchResults,
 };
+use pr_reviewer_core::platform::port::lesson_store::LessonStore;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
@@ -122,7 +124,18 @@ impl Shell {
             side,
             checked,
         };
+        let lesson = Lesson {
+            id: Uuid::new_v4(),
+            repository_id: repository.id,
+            status: LessonStatus::Accepted,
+            text: "Check for an empty list.".to_owned(),
+            path: None,
+            evidence: Vec::new(),
+            origin: None,
+            created_at: Utc::now(),
+        };
         let traced = Finding {
+            lesson_id: Some(lesson.id),
             trail: vec![
                 step(TrailRole::Cause, "src/a.rs", 3, DiffSide::Right, true),
                 step(TrailRole::Through, "src/b.rs", 8, DiffSide::Left, true),
@@ -174,6 +187,7 @@ impl Shell {
         store.insert_review(&mut *tx, &new).await.unwrap();
         store.update_review(&mut *tx, &review).await.unwrap();
         store.insert_findings(&mut *tx, &findings).await.unwrap();
+        store.insert_lesson(&mut *tx, &lesson).await.unwrap();
         tx.commit().await.unwrap();
 
         let app = mock_builder()
@@ -183,6 +197,7 @@ impl Shell {
         app.manage(ReviewFlows::new(
             Arc::new(GitHub::with_base_url(&github.uri()).unwrap()),
             secrets.clone(),
+            store.clone(),
             store.clone(),
             store.clone(),
             store.clone(),
@@ -298,6 +313,12 @@ async fn a_draft_is_read_and_changed_without_reaching_github_until_it_is_posted(
         {"role": "fix", "path": "src/d.rs", "line": 5, "side": "right", "checked": true},
     ]);
     assert_eq!(traced["items"][0]["trail"], places);
+    assert_eq!(
+        traced["items"][0]["lesson"],
+        json!("Check for an empty list.")
+    );
+    assert_eq!(findings["items"][0]["lesson"], json!(null));
+    assert_eq!(edited["lesson"], json!("Check for an empty list."));
     assert_eq!(edited["trail"], places);
     assert_eq!(edited["body"], json!("Ask octocat."));
     assert_eq!(edited["severity"], json!("shouldFix"));

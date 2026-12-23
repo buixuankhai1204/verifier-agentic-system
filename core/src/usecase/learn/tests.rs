@@ -115,6 +115,22 @@ impl LessonStore for Memory {
         Ok(page_of(self.lessons.lock().unwrap().clone(), page))
     }
 
+    async fn lesson_records(
+        &self,
+        _: &mut Tx,
+        _: Uuid,
+    ) -> Result<HashMap<Uuid, crate::domain::lesson::LessonRecord>, StoreError> {
+        unimplemented!("learning never reads lesson records")
+    }
+
+    async fn comment_results(
+        &self,
+        _: &mut Tx,
+        _: Uuid,
+    ) -> Result<crate::domain::lesson::CommentResults, StoreError> {
+        unimplemented!("learning never reads comment results")
+    }
+
     async fn posted_reviews(
         &self,
         _tx: &mut Tx,

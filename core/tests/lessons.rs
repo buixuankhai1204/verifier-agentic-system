@@ -5,7 +5,8 @@ use pr_reviewer_core::adapter::sqlite::SqliteStore;
 use pr_reviewer_core::domain::bug_fix::FixAttempt;
 use pr_reviewer_core::domain::finding::{Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::lesson::{
-    Evidence, EvidenceSource, InvalidLesson, Lesson, LessonOrigin, LessonStatus,
+    CommentResults, Evidence, EvidenceSource, InvalidLesson, Lesson, LessonOrigin, LessonRecord,
+    LessonStatus,
 };
 use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::repository::Repository;
@@ -13,9 +14,11 @@ use pr_reviewer_core::domain::review::{
     Coverage, DraftContent, GithubIds, NewReview, Review, TokenUsage,
 };
 use pr_reviewer_core::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
-use pr_reviewer_core::platform::port::store::{Store, Transactor};
-use pr_reviewer_core::usecase::lessons::{LessonError, ManageLessons};
-use pr_reviewer_core::usecase::reviews::{EditComment, RemoveComment};
+use pr_reviewer_core::platform::port::store::{CommentOutcome, Store, Transactor};
+use pr_reviewer_core::usecase::lessons::{LessonError, ListedLesson, ManageLessons};
+use pr_reviewer_core::usecase::reviews::{EditComment, ListFindings, RemoveComment};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::{ConnectOptions, Executor};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -107,8 +110,9 @@ async fn lessons_are_listed_by_status_newest_first_and_a_page_at_a_time() {
         .await
         .unwrap();
 
-    assert_eq!((accepted.items, accepted.total), (vec![newer.clone()], 2));
-    assert_eq!(all.items, [proposed, newer, older]);
+    assert_eq!(accepted.total, 2);
+    assert_eq!(texts(accepted.items), std::slice::from_ref(&newer));
+    assert_eq!(texts(all.items), [proposed, newer, older]);
     assert_eq!(elsewhere.total, 0);
 }
 
@@ -134,9 +138,9 @@ async fn a_lesson_is_accepted_edited_retired_and_deleted() {
     manage.delete(proposed.id).await.unwrap();
 
     assert_eq!(refused, Err(LessonError::Invalid(InvalidLesson::Empty)));
-    assert_eq!(retired.status, LessonStatus::Retired);
-    assert_eq!(retired.text, "Money is in minor units");
-    assert_eq!(retired.path, None);
+    assert_eq!(retired.lesson.status, LessonStatus::Retired);
+    assert_eq!(retired.lesson.text, "Money is in minor units");
+    assert_eq!(retired.lesson.path, None);
     assert_eq!(stored.items, [retired]);
     assert_eq!(manage.delete(proposed.id).await, Err(LessonError::Unknown));
     assert_eq!(manage.accept(proposed.id).await, Err(LessonError::Unknown));
@@ -313,6 +317,7 @@ async fn removals_are_corrections_at_once_and_edits_only_after_their_review_is_p
     let edit = EditComment {
         transactor: store.clone(),
         store: store.clone(),
+        lessons: store.clone(),
     };
     let remove = RemoveComment {
         transactor: store.clone(),
@@ -405,4 +410,225 @@ async fn fix_attempts_add_up_and_keep_the_latest_time_for_each_fix() {
         })
     );
     assert!(elsewhere.is_empty());
+}
+
+fn texts(listed: Vec<ListedLesson>) -> Vec<Lesson> {
+    listed.into_iter().map(|listed| listed.lesson).collect()
+}
+
+async fn raised(
+    store: &SqliteStore,
+    repository_id: Uuid,
+    number: u64,
+    comments: &[(Option<Uuid>, Verdict)],
+) -> (Review, Vec<Uuid>) {
+    let review = draft(store, repository_id, number, &[]).await;
+    let findings: Vec<Finding> = comments
+        .iter()
+        .map(|(lesson_id, verdict)| Finding {
+            id: Uuid::now_v7(),
+            review_id: review.state().id,
+            severity: Severity::Nit,
+            verdict: verdict.clone(),
+            location: None,
+            placement: Placement::Summary,
+            scenario: None,
+            body: "A comment.".to_owned(),
+            trail: Vec::new(),
+            lesson_id: *lesson_id,
+        })
+        .collect();
+    let mut tx = store.begin().await.unwrap();
+    store.insert_findings(tx.as_mut(), &findings).await.unwrap();
+    tx.commit().await.unwrap();
+    (review, findings.iter().map(|finding| finding.id).collect())
+}
+
+async fn settle(store: &SqliteStore, finding: Uuid, outcome: CommentOutcome, at: DateTime<Utc>) {
+    let mut tx = store.begin().await.unwrap();
+    store
+        .record_outcome(tx.as_mut(), finding, outcome, at)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn dismiss(store: &SqliteStore, finding: Uuid, at: DateTime<Utc>) {
+    let mut tx = store.begin().await.unwrap();
+    store
+        .dismiss_finding(tx.as_mut(), finding, at)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lessons_record_counts_posted_and_removed_comments_and_no_others() {
+    let (_directory, store, repository) = watching().await;
+    let counted = lesson(repository, LessonStatus::Accepted, day(2));
+    let unused = lesson(repository, LessonStatus::Accepted, day(1));
+    add(&store, &counted).await;
+    add(&store, &unused).await;
+    let named = (Some(counted.id), Verdict::Confirmed);
+    let rejected = (
+        Some(counted.id),
+        Verdict::Rejected {
+            reason: "no scenario".to_owned(),
+        },
+    );
+    let (posted, comments) = raised(
+        &store,
+        repository,
+        1,
+        &[
+            named.clone(),
+            named.clone(),
+            named.clone(),
+            named.clone(),
+            named.clone(),
+            rejected,
+            (None, Verdict::Confirmed),
+        ],
+    )
+    .await;
+    dismiss(&store, comments[0], day(3)).await;
+    post(&store, posted).await;
+    settle(&store, comments[1], CommentOutcome::Changed, day(4)).await;
+    settle(&store, comments[2], CommentOutcome::Unchanged, day(4)).await;
+    settle(&store, comments[3], CommentOutcome::Unchanged, day(4)).await;
+    let (_, unposted) = raised(&store, repository, 2, &[named.clone(), named]).await;
+    dismiss(&store, unposted[0], day(5)).await;
+    let manage = manage(&store);
+
+    let listed = manage
+        .list(repository, None, PageRequest::default())
+        .await
+        .unwrap()
+        .items;
+    let retired = manage.retire(counted.id).await.unwrap();
+
+    let record = LessonRecord {
+        raised: 6,
+        changed: 1,
+        unchanged: 2,
+        removed: 2,
+    };
+    assert_eq!(
+        listed.iter().map(|one| one.record).collect::<Vec<_>>(),
+        [record, LessonRecord::default()]
+    );
+    assert_eq!(listed[0].lesson.status, LessonStatus::Accepted);
+    assert!(listed[0].record.not_helping());
+    assert_eq!(retired.record, record);
+}
+
+#[tokio::test]
+async fn results_cover_the_last_fifty_settled_comments_of_one_repository() {
+    let (_directory, store, repository) = watching().await;
+    let other = Repository::watch(Uuid::new_v4(), "octo".to_owned(), "other".to_owned());
+    let mut tx = store.begin().await.unwrap();
+    store.insert_repository(tx.as_mut(), &other).await.unwrap();
+    tx.commit().await.unwrap();
+    let manage = manage(&store);
+    assert_eq!(
+        manage.results(repository).await.unwrap(),
+        CommentResults::default()
+    );
+    let comment = (None, Verdict::Confirmed);
+    let (posted, comments) = raised(&store, repository, 1, &vec![comment.clone(); 52]).await;
+    let at = |minute| day(2) + chrono::Duration::minutes(minute);
+    dismiss(&store, comments[0], at(0)).await;
+    for removed in &comments[46..51] {
+        dismiss(&store, *removed, at(60)).await;
+    }
+    post(&store, posted).await;
+    for (minute, finding) in (1..).zip(&comments[1..46]) {
+        let outcome = if minute <= 30 {
+            CommentOutcome::Changed
+        } else {
+            CommentOutcome::Unchanged
+        };
+        settle(&store, *finding, outcome, at(minute)).await;
+    }
+    let (elsewhere, theirs) = raised(&store, other.id, 2, &[comment]).await;
+    post(&store, elsewhere).await;
+    settle(&store, theirs[0], CommentOutcome::Changed, at(90)).await;
+
+    let results = manage.results(repository).await.unwrap();
+
+    assert_eq!(
+        results,
+        CommentResults {
+            changed: 30,
+            unchanged: 15,
+            removed: 5,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_finding_is_served_with_its_lessons_text_until_the_lesson_is_deleted() {
+    let (_directory, store, repository) = watching().await;
+    let named = lesson(repository, LessonStatus::Accepted, day(1));
+    add(&store, &named).await;
+    let comment = (Some(named.id), Verdict::Confirmed);
+    let (review, comments) = raised(
+        &store,
+        repository,
+        1,
+        &[comment.clone(), comment, (None, Verdict::Confirmed)],
+    )
+    .await;
+    let list = ListFindings {
+        transactor: store.clone(),
+        store: store.clone(),
+        lessons: store.clone(),
+    };
+    let edit = EditComment {
+        transactor: store.clone(),
+        store: store.clone(),
+        lessons: store.clone(),
+    };
+    let served = async || {
+        list.run(review.state().id, PageRequest::default())
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|listed| listed.lesson)
+            .collect::<Vec<_>>()
+    };
+    let text = Some(named.text.clone());
+
+    assert_eq!(served().await, [text.clone(), text.clone(), None]);
+    assert_eq!(
+        edit.run(comments[0], "reworded").await.unwrap().lesson,
+        text
+    );
+
+    manage(&store).delete(named.id).await.unwrap();
+
+    assert_eq!(served().await, [None, None, None]);
+}
+
+#[tokio::test]
+async fn records_that_cannot_be_read_say_why() {
+    let (directory, store, repository) = watching().await;
+    let mut connection: SqliteConnection = SqliteConnectOptions::new()
+        .filename(directory.path().join("reviewer.db"))
+        .connect()
+        .await
+        .unwrap();
+    connection
+        .execute("DROP TABLE dismissed_findings")
+        .await
+        .unwrap();
+    let manage = manage(&store);
+
+    let listed = manage.list(repository, None, PageRequest::default()).await;
+    let results = manage.results(repository).await;
+
+    for error in [listed.unwrap_err(), results.unwrap_err()] {
+        assert!(error.to_string().starts_with("the database failed"));
+    }
 }

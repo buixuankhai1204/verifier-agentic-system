@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::domain::lesson::{InvalidLesson, Lesson, LessonStatus};
+use crate::domain::lesson::{CommentResults, InvalidLesson, Lesson, LessonRecord, LessonStatus};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::platform::port::lesson_store::LessonStore;
 use crate::platform::port::store::{StoreError, Transactor};
@@ -17,6 +18,19 @@ pub enum LessonError {
     Store(#[from] StoreError),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedLesson {
+    pub lesson: Lesson,
+    pub record: LessonRecord,
+}
+
+impl ListedLesson {
+    fn new(lesson: Lesson, records: &HashMap<Uuid, LessonRecord>) -> Self {
+        let record = records.get(&lesson.id).copied().unwrap_or_default();
+        Self { lesson, record }
+    }
+}
+
 pub struct ManageLessons {
     pub transactor: Arc<dyn Transactor>,
     pub lessons: Arc<dyn LessonStore>,
@@ -28,17 +42,36 @@ impl ManageLessons {
         repository_id: Uuid,
         status: Option<LessonStatus>,
         page: PageRequest,
-    ) -> Result<Page<Lesson>, LessonError> {
+    ) -> Result<Page<ListedLesson>, LessonError> {
         let mut tx = self.transactor.begin().await?;
         let found = self
             .lessons
             .lessons(&mut *tx, repository_id, status, page)
             .await?;
+        let records = self.lessons.lesson_records(&mut *tx, repository_id).await?;
         tx.commit().await?;
-        Ok(found)
+        Ok(Page {
+            items: found
+                .items
+                .into_iter()
+                .map(|lesson| ListedLesson::new(lesson, &records))
+                .collect(),
+            total: found.total,
+            request: found.request,
+        })
     }
 
-    pub async fn accept(&self, id: Uuid) -> Result<Lesson, LessonError> {
+    pub async fn results(&self, repository_id: Uuid) -> Result<CommentResults, LessonError> {
+        let mut tx = self.transactor.begin().await?;
+        let results = self
+            .lessons
+            .comment_results(&mut *tx, repository_id)
+            .await?;
+        tx.commit().await?;
+        Ok(results)
+    }
+
+    pub async fn accept(&self, id: Uuid) -> Result<ListedLesson, LessonError> {
         self.change(id, |lesson| {
             lesson.accept();
             Ok(())
@@ -46,7 +79,7 @@ impl ManageLessons {
         .await
     }
 
-    pub async fn retire(&self, id: Uuid) -> Result<Lesson, LessonError> {
+    pub async fn retire(&self, id: Uuid) -> Result<ListedLesson, LessonError> {
         self.change(id, |lesson| {
             lesson.retire();
             Ok(())
@@ -59,7 +92,7 @@ impl ManageLessons {
         id: Uuid,
         text: &str,
         path: Option<&str>,
-    ) -> Result<Lesson, LessonError> {
+    ) -> Result<ListedLesson, LessonError> {
         self.change(id, |lesson| lesson.edit(text, path)).await
     }
 
@@ -80,7 +113,7 @@ impl ManageLessons {
         &self,
         id: Uuid,
         apply: impl FnOnce(&mut Lesson) -> Result<(), InvalidLesson> + Send,
-    ) -> Result<Lesson, LessonError> {
+    ) -> Result<ListedLesson, LessonError> {
         let mut tx = self.transactor.begin().await?;
         let mut lesson = self
             .lessons
@@ -89,7 +122,11 @@ impl ManageLessons {
             .ok_or(LessonError::Unknown)?;
         apply(&mut lesson)?;
         self.lessons.update_lesson(&mut *tx, &lesson).await?;
+        let records = self
+            .lessons
+            .lesson_records(&mut *tx, lesson.repository_id)
+            .await?;
         tx.commit().await?;
-        Ok(lesson)
+        Ok(ListedLesson::new(lesson, &records))
     }
 }
