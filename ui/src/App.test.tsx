@@ -247,10 +247,27 @@ test('an open edit keeps its text when lessons are opened again and the read wou
 
   broken = false;
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(reads('list_lessons')).toBe(before[0]);
-  leaveAndReturn();
 
   await waitFor(() => expect(reads('list_lessons')).toBe(before[0]! + 1));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(reads('list_lessons')).toBe(before[0]! + 1);
+});
+
+test('a repository watched while an edit is open is in the picker once the edit is closed', async () => {
+  let watched = [repository('web')];
+  const { leaveAndReturn } = showLessons({
+    list_repositories: () => pageOf(watched),
+    list_lessons: proposed,
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+  watched = [repository('api'), repository('web')];
+  leaveAndReturn();
+  expect(screen.queryByRole('option', { name: 'acme/api' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+  expect(await screen.findByRole('option', { name: 'acme/api' })).toBeInTheDocument();
 });
 
 function holdSecondRead() {

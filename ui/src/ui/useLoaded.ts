@@ -29,11 +29,14 @@ export function useLoaded<T>(load: () => Promise<T>) {
 
 export function useReloadOnShow(shown: boolean, reload: () => void, held = false) {
   const wasShown = useRef(shown);
+  const due = useRef(false);
 
   useEffect(() => {
-    if (shown && !wasShown.current && !held) {
+    due.current ||= shown && !wasShown.current;
+    wasShown.current = shown;
+    if (due.current && shown && !held) {
+      due.current = false;
       reload();
     }
-    wasShown.current = shown;
   }, [shown, reload, held]);
 }
