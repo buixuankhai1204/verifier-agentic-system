@@ -1721,6 +1721,48 @@ async fn an_unreadable_outcome_is_reported_without_stopping_the_rest_and_is_read
 }
 
 #[tokio::test]
+async fn a_review_the_database_refuses_is_reported_and_put_behind_without_stopping_the_others() {
+    for (merged, broken) in [
+        (
+            true,
+            "CREATE TRIGGER broken BEFORE UPDATE OF outcome ON findings WHEN OLD.body = 'one' \
+             BEGIN SELECT RAISE(ABORT, 'broken row'); END",
+        ),
+        (
+            false,
+            "CREATE TRIGGER broken BEFORE UPDATE OF outcome_checked_at ON reviews \
+             WHEN OLD.number = 1 BEGIN SELECT RAISE(ABORT, 'broken row'); END",
+        ),
+    ] {
+        let app = App::new().await;
+        let web = app.watch("web", false).await;
+        let failing = app.posted(web, 1, &[("src/a.rs", "one")]).await;
+        let other = app.posted(web, 2, &[("src/a.rs", "two")]).await;
+        app.github.echo(1, &[0]);
+        app.github.echo(2, &[0]);
+        if merged {
+            app.github.merge(1);
+        }
+        app.github.merge(2);
+        sqlx::query(broken).execute(&app.sql().await).await.unwrap();
+
+        app.scan().await;
+
+        let error = app.scan_error().await.unwrap();
+        assert!(error.contains("broken row"), "{error}");
+        assert_eq!(app.results(failing).await, results(&[None]));
+        assert_eq!(app.results(other).await, results(&[Some("changed")]));
+        let checked: bool = sqlx::query_scalar(
+            "SELECT outcome_checked_at IS NOT NULL FROM reviews WHERE number = 1",
+        )
+        .fetch_one(&app.sql().await)
+        .await
+        .unwrap();
+        assert_eq!(checked, merged);
+    }
+}
+
+#[tokio::test]
 async fn a_merged_review_behind_twenty_open_or_unreadable_ones_is_recorded_on_the_next_scan() {
     for unreadable in [false, true] {
         let app = App::new().await;

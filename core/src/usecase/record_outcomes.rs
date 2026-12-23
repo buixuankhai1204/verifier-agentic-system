@@ -60,25 +60,42 @@ impl RecordOutcomes {
             name: repository.name.clone(),
         };
         let mut recorded = 0;
-        let mut unread = None;
+        let mut failed = None;
         for review in due {
-            let number = review.state().number;
-            match self.fate(&token, &repo, number).await {
-                Ok(Fate::Merged(comments)) => {
-                    recorded += self.settle(&review, &comments, now).await?;
-                }
-                Ok(Fate::ClosedUnmerged) => {
-                    self.settle(&review, &[], now).await?;
-                }
-                Ok(Fate::Open) => self.put_back(review.state().id, now).await?,
+            match self.record(&token, &repo, &review, now).await {
+                Ok(written) => recorded += written,
                 Err(error) => {
-                    self.put_back(review.state().id, now).await?;
-                    unread.get_or_insert(RecordOutcomesError::Read { number, error });
+                    if let Err(error) = self.put_back(review.state().id, now).await {
+                        tracing::warn!(review = %review.state().id, %error, "not put back");
+                    }
+                    failed.get_or_insert(error);
                 }
             }
         }
         tracing::info!(repository = %repository.id, recorded, "comment outcomes recorded");
-        unread.map_or(Ok(()), Err)
+        failed.map_or(Ok(()), Err)
+    }
+
+    async fn record(
+        &self,
+        token: &SecretString,
+        repo: &RepoName,
+        review: &Review,
+        now: DateTime<Utc>,
+    ) -> Result<usize, RecordOutcomesError> {
+        let number = review.state().number;
+        let fate = self
+            .fate(token, repo, number)
+            .await
+            .map_err(|error| RecordOutcomesError::Read { number, error })?;
+        Ok(match fate {
+            Fate::Merged(comments) => self.settle(review, &comments, now).await?,
+            Fate::ClosedUnmerged => self.settle(review, &[], now).await?,
+            Fate::Open => {
+                self.put_back(review.state().id, now).await?;
+                0
+            }
+        })
     }
 
     async fn due(&self, repository_id: Uuid) -> Result<Vec<Review>, StoreError> {
