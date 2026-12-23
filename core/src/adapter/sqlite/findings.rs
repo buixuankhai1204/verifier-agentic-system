@@ -9,7 +9,7 @@ use crate::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
 use crate::domain::pagination::{Page, PageRequest};
-use crate::platform::port::store::StoreError;
+use crate::platform::port::store::{CommentOutcome, StoreError};
 
 #[derive(Serialize, Deserialize)]
 struct StoredStep {
@@ -131,6 +131,25 @@ pub(super) async fn dismiss(
         .execute(connection)
         .await?;
     changed(deleted.rows_affected())
+}
+
+pub(super) async fn record_outcome(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    outcome: CommentOutcome,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let outcome = match outcome {
+        CommentOutcome::Changed => "changed",
+        CommentOutcome::Unchanged => "unchanged",
+    };
+    sqlx::query("UPDATE findings SET outcome = ?, outcome_at = ? WHERE id = ? AND outcome IS NULL")
+        .bind(outcome)
+        .bind(at)
+        .bind(id)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 fn changed(rows: u64) -> Result<(), StoreError> {

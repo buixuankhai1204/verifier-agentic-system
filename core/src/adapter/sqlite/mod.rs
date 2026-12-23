@@ -19,7 +19,9 @@ use crate::domain::finding::Finding;
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::repository::{Repository, Settings};
 use crate::domain::review::{NewReview, Review, ReviewStatus};
-use crate::platform::port::store::{Store, StoreError, Transaction, Transactor, Tx};
+use crate::platform::port::store::{
+    CommentOutcome, Store, StoreError, Transaction, Transactor, Tx,
+};
 
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
@@ -186,6 +188,43 @@ impl Store for SqliteStore {
         at: DateTime<Utc>,
     ) -> Result<(), StoreError> {
         findings::dismiss(connection(tx)?, id, at).await
+    }
+
+    async fn unsettled_posted_reviews(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<Review>, StoreError> {
+        reviews::unsettled_posted(connection(tx)?, repository_id, limit).await
+    }
+
+    async fn mark_outcome_checked(
+        &self,
+        tx: &mut Tx,
+        review_id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        reviews::mark_outcome_checked(connection(tx)?, review_id, at).await
+    }
+
+    async fn record_outcome(
+        &self,
+        tx: &mut Tx,
+        finding_id: Uuid,
+        outcome: CommentOutcome,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        findings::record_outcome(connection(tx)?, finding_id, outcome, at).await
+    }
+
+    async fn settle_outcomes(
+        &self,
+        tx: &mut Tx,
+        review_id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        reviews::settle_outcomes(connection(tx)?, review_id, at).await
     }
 }
 

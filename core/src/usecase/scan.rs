@@ -16,6 +16,7 @@ use crate::platform::port::store::{Store, StoreError, Transactor, Tx};
 use crate::usecase::backoff::with_backoff;
 use crate::usecase::learn::Learn;
 use crate::usecase::post_review::PostReview;
+use crate::usecase::record_outcomes::RecordOutcomes;
 use crate::usecase::run_review::RunReview;
 
 const DAILY_WINDOW: TimeDelta = TimeDelta::hours(24);
@@ -109,6 +110,7 @@ pub struct Scan {
     pub secrets: Arc<dyn SecretStore>,
     pub host: Arc<dyn CodeHost>,
     pub learn: Learn,
+    pub outcomes: RecordOutcomes,
     pub state: Arc<ScanState>,
     pub wake: Arc<Notify>,
 }
@@ -214,7 +216,11 @@ impl Scan {
                 Ok(_) => None,
                 Err(error) => Some(error.to_string()),
             };
-            let failures: Vec<String> = queued.into_iter().chain(learned).collect();
+            let recorded = match self.outcomes.run(&repository, now).await {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
+            let failures: Vec<String> = queued.into_iter().chain(learned).chain(recorded).collect();
             let error = match (!failures.is_empty()).then(|| failures.join("; ")) {
                 Some(error) => Some(self.hidden(error).await),
                 None => None,

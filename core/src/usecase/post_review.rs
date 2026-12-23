@@ -177,6 +177,17 @@ fn is_own_post(review: &PullReview, account: &Account, head: &str) -> bool {
             .is_some_and(|author| author.id == account.id)
 }
 
+pub(crate) fn comment_body(finding: &Finding) -> String {
+    clean_text(&with_flow(
+        clean_text(&format!(
+            "**{}**\n\n{}",
+            finding.severity.label(),
+            finding.body
+        )),
+        &finding.trail,
+    ))
+}
+
 fn submission(head: &str, findings: &[Finding]) -> NewReview {
     let comments = findings
         .iter()
@@ -193,14 +204,7 @@ fn submission(head: &str, findings: &[Finding]) -> NewReview {
                 },
                 line: u64::from(location.line),
                 start_line: None,
-                body: clean_text(&with_flow(
-                    clean_text(&format!(
-                        "**{}**\n\n{}",
-                        finding.severity.label(),
-                        finding.body
-                    )),
-                    &finding.trail,
-                )),
+                body: comment_body(finding),
             })
         })
         .collect();

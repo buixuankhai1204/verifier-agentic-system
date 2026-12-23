@@ -11,6 +11,7 @@ use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
 use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
+use pr_reviewer_core::usecase::record_outcomes::RecordOutcomes;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
     DrainQueue, PreparedScan, ReadScanStatus, Recover, ReviewNow, Scan, ScanState,
@@ -85,6 +86,12 @@ impl ScanFlows {
                         host: host.clone(),
                         reader: reader.clone(),
                         providers: providers.clone(),
+                    },
+                    outcomes: RecordOutcomes {
+                        transactor: transactor.clone(),
+                        store: store.clone(),
+                        secrets: secrets.clone(),
+                        host: host.clone(),
                     },
                     state: state.clone(),
                     wake,
