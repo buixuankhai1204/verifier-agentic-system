@@ -142,6 +142,117 @@ test('opening lessons again reads the lessons and results again, not on leaving'
   expect(made()).toBe(4);
 });
 
+const pageOf = (items: unknown[], total = items.length, page = 1) => ({
+  items,
+  total,
+  page,
+  perPage: 20,
+});
+
+const proposed = () =>
+  pageOf([
+    {
+      id: 'one',
+      repositoryId: 'web',
+      status: 'proposed',
+      text: 'Return early',
+      path: null,
+      evidence: [],
+      createdAt: '2026-12-01T00:00:00Z',
+      origin: null,
+      record: { raised: 0, changed: 0, unchanged: 0, removed: 0 },
+      notHelping: false,
+    },
+  ]);
+
+function showLessons(handlers: Parameters<typeof answer>[0]) {
+  const calls = answer({
+    list_lessons: () => pageOf([]),
+    comment_results: () => ({ changed: 0, unchanged: 0, removed: 0 }),
+    ...handlers,
+  });
+  render(<App />);
+  const nav = screen.getByRole('navigation', { name: 'Views' });
+  const open = (name: string) => fireEvent.click(within(nav).getByRole('button', { name }));
+  open('Lessons');
+  fireEvent.click(screen.getByRole('button', { name: 'Show lessons' }));
+  const leaveAndReturn = () => {
+    open('Reviews');
+    open('Lessons');
+  };
+  return { calls, leaveAndReturn };
+}
+
+const picker = () => screen.findByRole('combobox', { name: 'Lessons of' });
+
+test('a repository watched meanwhile is in the picker when lessons are opened again', async () => {
+  let watched: unknown[] = [];
+  const { leaveAndReturn } = showLessons({ list_repositories: () => pageOf(watched) });
+  await screen.findByText(/Watch a repository to collect lessons/);
+
+  watched = [repository('web')];
+  leaveAndReturn();
+
+  expect(await picker()).toHaveValue('web');
+});
+
+test('a repository that now sorts first does not take over the chosen one', async () => {
+  let watched = [repository('web')];
+  const { leaveAndReturn } = showLessons({ list_repositories: () => pageOf(watched) });
+  await picker();
+
+  watched = [repository('api'), repository('web')];
+  leaveAndReturn();
+
+  expect(await screen.findByRole('option', { name: 'acme/api' })).toBeInTheDocument();
+  expect(await picker()).toHaveValue('web');
+});
+
+test('a repository page that emptied meanwhile gives way to the one before it', async () => {
+  let total = 21;
+  const { leaveAndReturn } = showLessons({
+    list_repositories: ({ page }) =>
+      page === 2
+        ? pageOf(total > 20 ? [repository('zed')] : [], total, 2)
+        : pageOf([repository('web')], total),
+  });
+  const pages = await screen.findByRole('navigation', { name: 'Repositories to choose from' });
+  fireEvent.click(within(pages).getByRole('button', { name: 'Next page' }));
+  await screen.findByRole('option', { name: 'acme/zed' });
+
+  total = 1;
+  leaveAndReturn();
+
+  expect(await screen.findByRole('option', { name: 'acme/web' })).toBeInTheDocument();
+});
+
+test('an open edit keeps its text when lessons are opened again and the read would fail', async () => {
+  let broken = false;
+  const { calls, leaveAndReturn } = showLessons({
+    list_repositories: () =>
+      broken ? Promise.reject('the database is locked') : pageOf([repository('web')]),
+    list_lessons: () => (broken ? Promise.reject('the database is locked') : proposed()),
+  });
+  const reads = (command: string) => calls.filter((call) => call.command === command).length;
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+  fireEvent.change(screen.getByLabelText('Lesson'), { target: { value: 'half typed' } });
+  const before = [reads('list_lessons'), reads('comment_results')];
+
+  broken = true;
+  leaveAndReturn();
+
+  await waitFor(() => expect(reads('comment_results')).toBe(before[1]! + 1));
+  expect(reads('list_lessons')).toBe(before[0]);
+  expect(screen.getByLabelText('Lesson')).toHaveValue('half typed');
+
+  broken = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(reads('list_lessons')).toBe(before[0]);
+  leaveAndReturn();
+
+  await waitFor(() => expect(reads('list_lessons')).toBe(before[0]! + 1));
+});
+
 function holdSecondRead() {
   let reads = 0;
   let release: () => void = () => {};

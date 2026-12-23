@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { listRepositories, type Page, type Repository } from '../settings/api';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -18,6 +18,8 @@ const statuses: [LessonStatus, string][] = [
 
 export function LessonsScreen({ shown = true }: { shown?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(0);
+  const held = editing > 0;
 
   return (
     <div className="settings lessons">
@@ -29,16 +31,29 @@ export function LessonsScreen({ shown = true }: { shown?: boolean }) {
             {open ? 'Hide lessons' : 'Show lessons'}
           </Button>
         </div>
-        {open ? <ByRepository shown={shown} /> : null}
+        {open ? <ByRepository shown={shown} held={held} hold={setEditing} /> : null}
       </section>
     </div>
   );
 }
 
-function ByRepository({ shown }: { shown: boolean }) {
+interface Visit {
+  shown: boolean;
+  held: boolean;
+  hold: Dispatch<SetStateAction<number>>;
+}
+
+function ByRepository({ shown, held, hold }: Visit) {
   const [page, setPage] = useState(1);
-  const load = useCallback(() => listRepositories(page), [page]);
-  const { loaded, retry } = useLoaded(load);
+  const load = useCallback(async () => {
+    const found = await listRepositories(page);
+    if (found.items.length === 0 && page > 1) {
+      setPage(page - 1);
+    }
+    return found;
+  }, [page]);
+  const { loaded, reload, retry } = useLoaded(load);
+  useReloadOnShow(shown, reload, held);
 
   if (loaded.status === 'loading') {
     return <Skeleton label="Loading repositories…" />;
@@ -58,7 +73,9 @@ function ByRepository({ shown }: { shown: boolean }) {
       />
     );
   }
-  return <Chosen found={loaded.value} page={page} show={setPage} shown={shown} />;
+  return (
+    <Chosen found={loaded.value} page={page} show={setPage} shown={shown} held={held} hold={hold} />
+  );
 }
 
 function Chosen({
@@ -66,13 +83,14 @@ function Chosen({
   page,
   show,
   shown,
-}: {
+  held,
+  hold,
+}: Visit & {
   found: Page<Repository>;
   page: number;
   show: (next: number) => void;
-  shown: boolean;
 }) {
-  const [picked, setPicked] = useState('');
+  const [picked, setPicked] = useState(found.items[0]?.id ?? '');
   const [status, setStatus] = useState<LessonStatus>('proposed');
   const [running, setRunning] = useState(0);
   const busy = running > 0;
@@ -126,6 +144,8 @@ function Chosen({
           repository={repository}
           status={status}
           shown={shown}
+          held={held}
+          hold={hold}
           busy={busy}
           running={(change) => setRunning((count) => count + change)}
         />

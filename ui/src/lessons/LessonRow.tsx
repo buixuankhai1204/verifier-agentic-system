@@ -1,4 +1,11 @@
-import { useRef, useState, type SyntheticEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+  type SyntheticEvent,
+} from 'react';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Chip } from '../ui/Chip';
@@ -46,11 +53,13 @@ export function LessonRow({
   started,
   changed,
   running,
+  hold,
 }: {
   lesson: Lesson;
   started: () => void;
   changed: (message: string, left: boolean) => void;
   running: (change: 1 | -1) => void;
+  hold: Dispatch<SetStateAction<number>>;
 }) {
   const [mode, setMode] = useState<Mode>('view');
   const [returnTo, setReturnTo] = useState<Mode>('view');
@@ -168,6 +177,7 @@ export function LessonRow({
           <EditLesson
             lesson={lesson}
             busy={busy}
+            hold={hold}
             cancel={close}
             save={(edited, path) =>
               void act(
@@ -212,14 +222,21 @@ function EditLesson({
   busy,
   save,
   cancel,
+  hold,
 }: {
   lesson: Lesson;
   busy: boolean;
+  hold: Dispatch<SetStateAction<number>>;
   save: (text: string, path: string) => void;
   cancel: () => void;
 }) {
   const [text, setText] = useState(lesson.text);
   const [path, setPath] = useState(lesson.path ?? '');
+
+  useEffect(() => {
+    hold((open) => open + 1);
+    return () => hold((open) => open - 1);
+  }, [hold]);
 
   function submit(event: SyntheticEvent) {
     event.preventDefault();
