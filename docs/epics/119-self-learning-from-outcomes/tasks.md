@@ -6,15 +6,15 @@ Epic: [epic.md](epic.md) · Design: [design.md](design.md)
 
 | ID | Title | Service | Kind | Depends on | Wave | Size | Reviewers | Issue |
 |---|---|---|---|---|---|---|---|---|
-| T1 | Add the learning columns and tables | pr-reviewer | migration | — | 1 | S | — | |
-| T2 | Keep removed and edited comments | pr-reviewer | feature | T1 | 2 | M | security-reviewer, concurrency-reviewer | |
-| T9 | Read closed pull requests from GitHub | pr-reviewer | adapter | T1 | 2 | S | security-reviewer | |
-| T3 | Propose lessons from the user's corrections | pr-reviewer | job | T2, T9 | 3 | M | security-reviewer | |
-| T4 | Propose lessons from merged bug fixes | pr-reviewer | job | T3, T9 | 4 | M | security-reviewer | |
-| T6 | Store which lesson raised a finding | pr-reviewer | feature | T3 | 4 | M | security-reviewer | |
-| T5 | Record what became of posted comments | pr-reviewer | job | T6, T9 | 5 | M | security-reviewer, concurrency-reviewer | |
-| T7 | Serve lesson records and repository results | pr-reviewer | feature | T4, T5, T6 | 6 | M | security-reviewer | |
-| T8 | Show the track record in the window | pr-reviewer | ui | T7 | 7 | M | — | |
+| T1 | Add the learning columns and tables | pr-reviewer | migration | — | 1 | S | — | #121 |
+| T2 | Keep removed and edited comments | pr-reviewer | feature | T1 | 2 | M | security-reviewer, concurrency-reviewer | #122 |
+| T9 | Read closed pull requests from GitHub | pr-reviewer | adapter | T1 | 2 | S | security-reviewer | #123 |
+| T3 | Propose lessons from the user's corrections | pr-reviewer | job | T2, T9 | 3 | M | security-reviewer | #124 |
+| T4 | Propose lessons from merged bug fixes | pr-reviewer | job | T3, T9 | 4 | M | security-reviewer | #125 |
+| T6 | Store which lesson raised a finding | pr-reviewer | feature | T3 | 4 | M | security-reviewer | #127 |
+| T5 | Record what became of posted comments | pr-reviewer | job | T6, T9 | 5 | M | security-reviewer, concurrency-reviewer | #126 |
+| T7 | Serve lesson records and repository results | pr-reviewer | feature | T4, T5, T6 | 6 | M | security-reviewer | #128 |
+| T8 | Show the track record in the window | pr-reviewer | ui | T7 | 7 | M | — | #129 |
 
 ```mermaid
 flowchart LR
