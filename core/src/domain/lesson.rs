@@ -23,6 +23,14 @@ pub enum EvidenceSource {
     Commit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LessonOrigin {
+    Document,
+    Feedback,
+    Correction,
+    Fix,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evidence {
     pub source: EvidenceSource,
@@ -49,6 +57,7 @@ pub struct Lesson {
     pub text: String,
     pub path: Option<String>,
     pub evidence: Vec<Evidence>,
+    pub origin: Option<LessonOrigin>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -134,6 +143,7 @@ mod tests {
             text: text.to_owned(),
             path: path.map(str::to_owned),
             evidence: Vec::new(),
+            origin: None,
             created_at: Utc::now(),
         }
     }

@@ -1198,6 +1198,7 @@ mod tests {
                         text: text.clone(),
                         path: None,
                         evidence: Vec::new(),
+                        origin: None,
                         created_at: Utc::now(),
                     })
                     .collect();

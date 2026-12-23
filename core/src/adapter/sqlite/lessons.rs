@@ -8,18 +8,19 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::{SqliteStore, connection, integer, reviews};
-use crate::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
+use crate::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonOrigin, LessonStatus};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
-use crate::platform::port::lesson_store::LessonStore;
+use crate::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
 use crate::platform::port::store::{StoreError, Tx};
 
 #[async_trait]
 impl LessonStore for SqliteStore {
     async fn insert_lesson(&self, tx: &mut Tx, lesson: &Lesson) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO lessons (id, repository_id, status, text, path, evidence, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO lessons \
+             (id, repository_id, status, text, path, evidence, origin, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(lesson.id)
         .bind(lesson.repository_id)
@@ -27,6 +28,7 @@ impl LessonStore for SqliteStore {
         .bind(lesson.text.as_str())
         .bind(lesson.path.as_deref())
         .bind(encode(&lesson.evidence)?)
+        .bind(lesson.origin.map(origin_name))
         .bind(lesson.created_at)
         .execute(connection(tx)?)
         .await?;
@@ -124,6 +126,49 @@ impl LessonStore for SqliteStore {
         .await?
         .iter()
         .map(reviews::read)
+        .collect::<Result<_, _>>()?;
+        Ok(Page {
+            items,
+            total: integer(total)?,
+            request: page,
+        })
+    }
+
+    async fn corrections(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Correction>, StoreError> {
+        const CORRECTIONS: &str = "WITH corrections AS (\
+             SELECT dismissed.id, TRUE AS removed, reviews.number, dismissed.path, \
+             dismissed.body, dismissed.original_body, dismissed.dismissed_at AS corrected_at \
+             FROM dismissed_findings AS dismissed \
+             JOIN reviews ON reviews.id = dismissed.review_id \
+             WHERE dismissed.repository_id = ?1 \
+             UNION ALL \
+             SELECT findings.id, FALSE, reviews.number, findings.path, \
+             findings.body, findings.original_body, reviews.created_at \
+             FROM findings JOIN reviews ON reviews.id = findings.review_id \
+             WHERE reviews.repository_id = ?1 AND reviews.status = 'posted' \
+             AND findings.original_body <> findings.body)";
+        let connection: &mut SqliteConnection = connection(tx)?;
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "{CORRECTIONS} SELECT COUNT(*) FROM corrections"
+        )))
+        .bind(repository_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        let items = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{CORRECTIONS} SELECT * FROM corrections ORDER BY corrected_at, id LIMIT ?2 OFFSET ?3"
+        )))
+        .bind(repository_id)
+        .bind(i64::from(page.per_page()))
+        .bind(integer::<_, i64>(page.offset())?)
+        .fetch_all(connection)
+        .await?
+        .iter()
+        .map(correction)
         .collect::<Result<_, _>>()?;
         Ok(Page {
             items,
@@ -233,8 +278,45 @@ fn read(row: &SqliteRow) -> Result<Lesson, StoreError> {
                 })
             })
             .collect::<Result<_, StoreError>>()?,
+        origin: row
+            .try_get::<Option<String>, _>("origin")?
+            .and_then(|name| origin(&name)),
         created_at: row.try_get("created_at")?,
     })
+}
+
+fn correction(row: &SqliteRow) -> Result<Correction, StoreError> {
+    Ok(Correction {
+        finding_id: row.try_get("id")?,
+        kind: if row.try_get("removed")? {
+            CorrectionKind::Removed
+        } else {
+            CorrectionKind::Edited
+        },
+        number: integer(row.try_get::<i64, _>("number")?)?,
+        path: row.try_get("path")?,
+        body: row.try_get("body")?,
+        original_body: row.try_get("original_body")?,
+    })
+}
+
+fn origin_name(origin: LessonOrigin) -> &'static str {
+    match origin {
+        LessonOrigin::Document => "document",
+        LessonOrigin::Feedback => "feedback",
+        LessonOrigin::Correction => "correction",
+        LessonOrigin::Fix => "fix",
+    }
+}
+
+fn origin(name: &str) -> Option<LessonOrigin> {
+    match name {
+        "document" => Some(LessonOrigin::Document),
+        "feedback" => Some(LessonOrigin::Feedback),
+        "correction" => Some(LessonOrigin::Correction),
+        "fix" => Some(LessonOrigin::Fix),
+        _ => None,
+    }
 }
 
 fn status_name(status: LessonStatus) -> &'static str {

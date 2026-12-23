@@ -16,6 +16,7 @@ use crate::platform::port::code_host::{
     IssueComment, MockCodeHost, PullReview, Reaction, ReviewComment,
 };
 use crate::platform::port::code_reader::{FileContent, MockCodeReader};
+use crate::platform::port::lesson_store::{Correction, CorrectionKind};
 use crate::platform::port::secret_store::MockSecretStore;
 use crate::platform::port::store::{MockStore, Transaction};
 
@@ -68,6 +69,7 @@ struct Memory {
     seen: Mutex<HashSet<String>>,
     mark: Mutex<Option<DateTime<Utc>>>,
     posted: Mutex<Vec<Review>>,
+    corrections: Mutex<Vec<Correction>>,
 }
 
 fn page_of<T>(items: Vec<T>, request: PageRequest) -> Page<T> {
@@ -118,6 +120,15 @@ impl LessonStore for Memory {
         page: PageRequest,
     ) -> Result<Page<Review>, StoreError> {
         Ok(page_of(self.posted.lock().unwrap().clone(), page))
+    }
+
+    async fn corrections(
+        &self,
+        _tx: &mut Tx,
+        _repository_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Correction>, StoreError> {
+        Ok(page_of(self.corrections.lock().unwrap().clone(), page))
     }
 
     async fn learned_feedback(
@@ -596,6 +607,7 @@ async fn a_lesson_already_known_is_not_proposed_again_under_new_feedback() {
         text: "lesson from  Guard the empty list".to_owned(),
         path: None,
         evidence: Vec::new(),
+        origin: None,
         created_at: day(1),
     });
 
@@ -845,4 +857,170 @@ async fn an_unreadable_keychain_names_the_chosen_provider_and_asks_nobody() {
 
     assert!(error.contains("Google Gemini"), "{error}");
     assert!(world.requested.lock().unwrap().is_empty());
+}
+
+fn correction(kind: CorrectionKind, body: &str, original: Option<&str>) -> Correction {
+    Correction {
+        finding_id: Uuid::now_v7(),
+        kind,
+        number: 9,
+        path: Some("src/a.rs".to_owned()),
+        body: body.to_owned(),
+        original_body: original.map(str::to_owned),
+    }
+}
+
+impl World {
+    fn correct(&self, correction: Correction) {
+        self.memory.corrections.lock().unwrap().push(correction);
+    }
+
+    fn unreadable_documents(&mut self) {
+        let mut reader = MockCodeReader::new();
+        reader.expect_fetch().returning(|_, _, _| Ok(()));
+        reader
+            .expect_read_file()
+            .returning(|_, _, _, _| Err(CodeReaderError::Failed("broken".to_owned())));
+        self.learn.reader = Arc::new(reader);
+    }
+}
+
+#[tokio::test]
+async fn a_removed_comment_is_read_once_with_no_posted_review() {
+    let world = World::new();
+    *world.memory.mark.lock().unwrap() = Some(day(10));
+    let removed = correction(CorrectionKind::Removed, "name the variable", None);
+    let key = format!("dismissed:{}", removed.finding_id);
+    world.correct(removed);
+
+    assert_eq!(world.run(day(12)).await.unwrap(), 1);
+    assert_eq!(world.run(day(13)).await.unwrap(), 0);
+
+    assert_eq!(world.asked(), 1);
+    assert!(world.memory.seen.lock().unwrap().contains(&key));
+    let lesson = world.lessons().remove(0);
+    assert_eq!(lesson.status, LessonStatus::Proposed);
+    assert_eq!(lesson.origin, Some(LessonOrigin::Correction));
+    assert_eq!(
+        lesson.evidence,
+        [Evidence {
+            source: EvidenceSource::ReviewComment,
+            reference: "pull/9".to_owned(),
+            author: None,
+            excerpt: "name the variable".to_owned(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn corrections_reach_the_model_beside_feedback_without_a_write_access_check() {
+    let world = World::watched_before();
+    let edited = correction(
+        CorrectionKind::Edited,
+        "say why it matters",
+        Some("this is bad"),
+    );
+    let key = format!("edited:{}", edited.finding_id);
+    world.correct(edited);
+    world.correct(correction(
+        CorrectionKind::Removed,
+        "changed back",
+        Some("changed back"),
+    ));
+
+    assert_eq!(world.run(day(12)).await.unwrap(), 6);
+
+    let asked = world.model.asked.lock().unwrap()[0].clone();
+    let (task, material) = asked.split_once("Material:\n").unwrap();
+    assert!(task.contains("`removed` means the user rejected"));
+    let material: Value = serde_json::from_str(material).unwrap();
+    assert_eq!(material["items"][0]["correction"], "edited");
+    assert_eq!(material["items"][0]["model_text"], "this is bad");
+    assert_eq!(material["items"][0]["text"], "say why it matters");
+    assert_eq!(material["items"][1]["correction"], "removed");
+    assert_eq!(material["items"][1].get("model_text"), None);
+    assert!(world.memory.seen.lock().unwrap().contains(&key));
+    let origins: Vec<_> = world.lessons().iter().map(|lesson| lesson.origin).collect();
+    assert_eq!(origins[..2], [Some(LessonOrigin::Correction); 2]);
+    assert_eq!(origins[2..], [Some(LessonOrigin::Feedback); 4]);
+}
+
+#[tokio::test]
+async fn a_failed_pass_records_no_correction_and_the_next_run_reads_it() {
+    let world = World::new();
+    *world.memory.mark.lock().unwrap() = Some(day(10));
+    world.correct(correction(CorrectionKind::Removed, "too picky", None));
+    *world.model.fails.lock().unwrap() = true;
+
+    assert!(world.run(day(12)).await.is_err());
+    assert!(world.memory.seen.lock().unwrap().is_empty() && world.lessons().is_empty());
+
+    *world.model.fails.lock().unwrap() = false;
+
+    assert_eq!(world.run(day(13)).await.unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_document_pass_keeps_the_feedback_and_leaves_the_documents_to_read_again() {
+    let mut world = World::new();
+    world.unreadable_documents();
+    world.correct(correction(CorrectionKind::Removed, "too picky", None));
+
+    let failed = world.run(day(12)).await;
+
+    assert!(matches!(failed, Err(LearnError::Reader(_))));
+    assert_eq!(world.lessons()[0].origin, Some(LessonOrigin::Correction));
+    assert_eq!(world.memory.seen.lock().unwrap().len(), 1);
+    assert_eq!(world.mark(), None);
+
+    world.learn.reader = Arc::new(reader());
+
+    assert_eq!(world.run(day(13)).await.unwrap(), 1);
+    assert_eq!(world.lessons()[1].origin, Some(LessonOrigin::Document));
+    assert_eq!(world.mark(), Some(day(13)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failures_of_both_passes_are_returned_together() {
+    let mut world = World::new();
+    world.unreadable_documents();
+    world.correct(correction(CorrectionKind::Removed, "too picky", None));
+    *world.model.fails.lock().unwrap() = true;
+
+    let failed = world.run(day(12)).await.unwrap_err();
+
+    assert!(matches!(&failed, LearnError::Passes(failures) if failures.len() == 2));
+    let message = failed.to_string();
+    assert!(
+        message.contains("broken") && message.contains("; Anthropic: "),
+        "{message}"
+    );
+    assert_eq!(world.mark(), None);
+}
+
+#[tokio::test]
+async fn corrections_past_the_first_page_are_read_too() {
+    let world = World::new();
+    *world.memory.mark.lock().unwrap() = Some(day(10));
+    for number in 0..=MAX_PER_PAGE {
+        world.correct(correction(
+            CorrectionKind::Removed,
+            &format!("nit {number}"),
+            None,
+        ));
+    }
+
+    world.run(day(12)).await.unwrap();
+
+    assert_eq!(
+        world.memory.seen.lock().unwrap().len(),
+        MAX_PER_PAGE as usize + 1
+    );
+}
+
+#[test]
+fn a_lesson_citing_any_correction_comes_from_a_correction() {
+    let mixed = [LessonOrigin::Feedback, LessonOrigin::Correction];
+
+    assert_eq!(origin_of(mixed.into_iter()), Some(LessonOrigin::Correction));
 }

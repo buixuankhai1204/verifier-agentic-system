@@ -9,6 +9,22 @@ use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
 use crate::platform::port::store::{StoreError, Tx};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorrectionKind {
+    Removed,
+    Edited,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Correction {
+    pub finding_id: Uuid,
+    pub kind: CorrectionKind,
+    pub number: u64,
+    pub path: Option<String>,
+    pub body: String,
+    pub original_body: Option<String>,
+}
+
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait LessonStore: Send + Sync {
@@ -34,6 +50,13 @@ pub trait LessonStore: Send + Sync {
         repository_id: Uuid,
         page: PageRequest,
     ) -> Result<Page<Review>, StoreError>;
+
+    async fn corrections(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Correction>, StoreError>;
 
     async fn learned_feedback(
         &self,
