@@ -28,8 +28,12 @@ sequenceDiagram
     end
     U->>UI: edit a comment on a draft
     UI->>APP: edit comment
-    APP->>ADB: txn: when the text changes and original_body is empty keep the old body, save the new body and summary
-    APP-->>UI: saved comment
+    alt review is a draft
+        APP->>ADB: txn: when the text changes and original_body is empty keep the old body, save the new body and summary
+        APP-->>UI: saved comment
+    else review left draft
+        APP-->>UI: reason, nothing changed
+    end
 ```
 
 ### D2 — Learn from the user's corrections
@@ -185,7 +189,7 @@ One migration. `dismissed_findings(id, repository_id, review_id, severity, path,
 
 | Failure | Detected by | Response | Diagram |
 |---|---|---|---|
-| Comment removed after the draft was posted | review status | refused, nothing changed | D1.5 |
+| Comment removed or edited after the review left draft | review status | refused, nothing changed | D1.5, D1.10 |
 | Learning pass on corrections fails | error | keys unrecorded, retried | D2.4 |
 | Fix pass or its GitHub read fails | error class | reported, others continue, an attempt counted only when the fix material caused it (unreadable or cut-off output, refusal, token budget, unexpected stop, turn limit, not found or unprocessable), dropped after three. Any other failure, an invalid request included, only sets attempted_at and stops the fix loop for the scan | D3.10–D3.13 |
 | Outcome read fails | error class | no outcome, review goes behind the others, shown with the scan failures | D4.8–D4.9 |
@@ -219,7 +223,7 @@ One desktop release. The migration is additive. A rolled-back app opens the data
 | Requirement | Diagram steps | Tasks |
 |---|---|---|
 | R1 | D1.1–D1.5 | T1, T2 |
-| R2 | D1.6–D1.9 | T1, T2 |
+| R2 | D1.6–D1.10 | T1, T2 |
 | R3 | D2.1–D2.3 | T3 |
 | R4 | D3.1–D3.9 | T9, T4 |
 | R5 | D3.4–D3.6 | T4 |

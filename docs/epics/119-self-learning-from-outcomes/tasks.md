@@ -52,12 +52,12 @@ flowchart LR
 
 - **Goal:** Removing a comment keeps a record of it, and editing one keeps the model's text.
 - **Requirements:** R1, R2
-- **Diagram steps:** D1.1–D1.9
+- **Diagram steps:** D1.1–D1.10
 - **Skill:** testing
 - **Files:** `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/findings.rs`, `core/src/adapter/sqlite/mod.rs`, `core/src/usecase/reviews.rs`, `src-tauri/src/commands/reviews.rs`, `core/tests/reviews.rs`
 - **Done when:**
   - [ ] Removing copies and deletes in one transaction, and the posted body lacks the comment
-  - [ ] Removing from a review that left draft changes nothing
+  - [ ] Removing or editing a comment on a review that left draft changes nothing
   - [ ] A second edit keeps the first original text
   - [ ] Removing an edited comment keeps the model's first text in the record
   - [ ] Saving unchanged text keeps no original
@@ -201,3 +201,5 @@ flowchart LR
 
 Changes after approval. Splitting a task or adding a fix task is recorded here. A change to a
 requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
+
+- D1 gained the refusal branch for editing a comment on a review that left draft (D1.10), found by the diagram review of T2. No requirement or code changes.
