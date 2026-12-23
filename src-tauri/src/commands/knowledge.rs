@@ -7,7 +7,7 @@ use pr_reviewer_core::usecase::lessons::{LessonError, ManageLessons};
 use tauri::State;
 use uuid::Uuid;
 
-use super::response::{LessonResponse, LessonStatusResponse, PageResponse};
+use super::response::{CommentResultsResponse, LessonResponse, LessonStatusResponse, PageResponse};
 
 pub struct LessonFlows {
     manage: ManageLessons,
@@ -45,6 +45,15 @@ pub async fn list_lessons(
         .await
         .map_err(reason)?;
     Ok(lessons.into())
+}
+
+#[tauri::command]
+pub async fn comment_results(
+    flows: State<'_, LessonFlows>,
+    repository_id: Uuid,
+) -> Reply<CommentResultsResponse> {
+    let results = flows.manage.results(repository_id).await.map_err(reason)?;
+    Ok(results.into())
 }
 
 #[tauri::command]

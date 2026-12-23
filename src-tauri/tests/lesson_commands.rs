@@ -2,8 +2,12 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
-use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
+use pr_reviewer_core::domain::finding::{Finding, Placement, Severity, Verdict};
+use pr_reviewer_core::domain::lesson::{
+    Evidence, EvidenceSource, Lesson, LessonOrigin, LessonStatus,
+};
 use pr_reviewer_core::domain::repository::Repository;
+use pr_reviewer_core::domain::review::NewReview;
 use pr_reviewer_core::platform::port::lesson_store::LessonStore;
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_lib::{LessonFlows, handler};
@@ -21,6 +25,7 @@ struct Shell {
     window: WebviewWindow<MockRuntime>,
     repository: Uuid,
     lessons: Vec<Uuid>,
+    store: Arc<SqliteStore>,
     _data: TempDir,
 }
 
@@ -52,7 +57,7 @@ impl Shell {
                     author: Some("maintainer".to_owned()),
                     excerpt: "Return early here.".to_owned(),
                 }],
-                origin: None,
+                origin: Some(LessonOrigin::Fix),
                 created_at: Utc::now() - Duration::minutes(age.into()),
             };
             store.insert_lesson(&mut *tx, &lesson).await.unwrap();
@@ -64,7 +69,7 @@ impl Shell {
             .invoke_handler(handler())
             .build(mock_context(noop_assets()))
             .unwrap();
-        app.manage(LessonFlows::new(store.clone(), store));
+        app.manage(LessonFlows::new(store.clone(), store.clone()));
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
@@ -72,6 +77,7 @@ impl Shell {
             window,
             repository: repository.id,
             lessons,
+            store,
             _data: data,
         }
     }
@@ -95,6 +101,44 @@ impl Shell {
             },
         )
         .map(|body| body.deserialize::<Value>().unwrap())
+    }
+
+    async fn remove_comments_raised_by(&self, lesson: Uuid, count: usize) {
+        let review = NewReview {
+            id: Uuid::new_v4(),
+            repository_id: self.repository,
+            number: 7,
+            title: "Add widgets".to_owned(),
+            head_sha: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            created_at: Utc::now(),
+        };
+        let findings: Vec<Finding> = (0..count)
+            .map(|_| Finding {
+                id: Uuid::new_v4(),
+                review_id: review.id,
+                severity: Severity::Nit,
+                verdict: Verdict::Confirmed,
+                location: None,
+                placement: Placement::Summary,
+                scenario: None,
+                body: "A comment.".to_owned(),
+                trail: Vec::new(),
+                lesson_id: Some(lesson),
+            })
+            .collect();
+        let mut tx = self.store.begin().await.unwrap();
+        self.store.insert_review(&mut *tx, &review).await.unwrap();
+        self.store
+            .insert_findings(&mut *tx, &findings)
+            .await
+            .unwrap();
+        for finding in &findings {
+            self.store
+                .dismiss_finding(&mut *tx, finding.id, Utc::now())
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
     }
 
     fn list(&self, status: &str, page: u32) -> Value {
@@ -172,4 +216,29 @@ async fn a_refused_action_says_why_and_changes_nothing() {
     assert_eq!(gone, Err(json!("there is no such lesson")));
     assert_eq!(deleted_twice, Err(json!("there is no such lesson")));
     assert_eq!(shell.list("proposed", 1)["items"][0]["text"], "lesson 0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lesson_carries_its_origin_record_and_mark_and_its_repository_has_results() {
+    let shell = Shell::with_proposed_lessons(1).await;
+    let before = &shell.list("proposed", 1)["items"][0];
+    assert_eq!(
+        (&before["origin"], &before["notHelping"]),
+        (&json!("fix"), &json!(false))
+    );
+
+    shell.remove_comments_raised_by(shell.lessons[0], 3).await;
+
+    let after = &shell.list("proposed", 1)["items"][0];
+    assert_eq!(
+        (&after["record"], &after["notHelping"]),
+        (
+            &json!({"raised": 3, "changed": 0, "unchanged": 0, "removed": 3}),
+            &json!(true)
+        )
+    );
+    assert_eq!(
+        shell.call("comment_results", json!({"repositoryId": shell.repository})),
+        Ok(json!({"changed": 0, "unchanged": 0, "removed": 3}))
+    );
 }

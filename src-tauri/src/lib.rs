@@ -81,6 +81,7 @@ pub async fn open_flows(
         store.clone(),
         store.clone(),
         store.clone(),
+        store.clone(),
     );
     let scanner = ScanFlows::new(ScanPorts {
         providers,

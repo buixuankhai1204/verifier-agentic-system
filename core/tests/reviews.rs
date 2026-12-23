@@ -123,8 +123,9 @@ impl Drafted {
         let flow = EditComment {
             transactor: self.store.clone(),
             store: self.store.clone(),
+            lessons: self.store.clone(),
         };
-        flow.run(finding, body).await
+        flow.run(finding, body).await.map(|edited| edited.finding)
     }
 
     async fn remove(&self, finding: Uuid) -> Result<(), ReviewsError> {
@@ -188,12 +189,13 @@ impl Drafted {
         let flow = ListFindings {
             transactor: self.store.clone(),
             store: self.store.clone(),
+            lessons: self.store.clone(),
         };
         let page = flow.run(self.review, PageRequest::new(1, 10)).await;
         page.unwrap()
             .items
             .into_iter()
-            .map(|finding| finding.body)
+            .map(|listed| listed.finding.body)
             .collect()
     }
 
@@ -399,6 +401,7 @@ async fn the_findings_of_an_unknown_review_are_refused() {
     let flow = ListFindings {
         transactor: drafted.store.clone(),
         store: drafted.store.clone(),
+        lessons: drafted.store.clone(),
     };
 
     let page = flow.run(Uuid::new_v4(), PageRequest::new(1, 10)).await;

@@ -25,6 +25,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         reviews::remove_comment,
         reviews::post_review,
         knowledge::list_lessons,
+        knowledge::comment_results,
         knowledge::accept_lesson,
         knowledge::retire_lesson,
         knowledge::edit_lesson,

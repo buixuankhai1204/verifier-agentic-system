@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -9,11 +9,15 @@ use uuid::Uuid;
 
 use super::{SqliteStore, connection, integer, reviews};
 use crate::domain::bug_fix::FixAttempt;
-use crate::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonOrigin, LessonStatus};
+use crate::domain::lesson::{
+    CommentResults, Evidence, EvidenceSource, Lesson, LessonOrigin, LessonRecord, LessonStatus,
+};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
 use crate::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
 use crate::platform::port::store::{StoreError, Tx};
+
+const SETTLED_COMMENTS: u32 = 50;
 
 #[async_trait]
 impl LessonStore for SqliteStore {
@@ -99,6 +103,68 @@ impl LessonStore for SqliteStore {
             items,
             total: integer(total)?,
             request: page,
+        })
+    }
+
+    async fn lesson_records(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+    ) -> Result<HashMap<Uuid, LessonRecord>, StoreError> {
+        sqlx::query(
+            "SELECT lesson_id, COUNT(*) AS raised, \
+             COUNT(*) FILTER (WHERE outcome = 'changed') AS changed, \
+             COUNT(*) FILTER (WHERE outcome = 'unchanged') AS unchanged, \
+             SUM(removed) AS removed FROM ( \
+             SELECT findings.lesson_id, findings.outcome, 0 AS removed FROM findings \
+             JOIN reviews ON reviews.id = findings.review_id \
+             WHERE reviews.repository_id = ?1 AND reviews.status = 'posted' \
+             AND findings.verdict = 'confirmed' \
+             UNION ALL \
+             SELECT lesson_id, NULL, 1 FROM dismissed_findings WHERE repository_id = ?1) \
+             WHERE lesson_id IS NOT NULL GROUP BY lesson_id",
+        )
+        .bind(repository_id)
+        .fetch_all(connection(tx)?)
+        .await?
+        .iter()
+        .map(|row| {
+            let record = LessonRecord {
+                raised: count(row, "raised")?,
+                changed: count(row, "changed")?,
+                unchanged: count(row, "unchanged")?,
+                removed: count(row, "removed")?,
+            };
+            Ok((row.try_get("lesson_id")?, record))
+        })
+        .collect()
+    }
+
+    async fn comment_results(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+    ) -> Result<CommentResults, StoreError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) FILTER (WHERE result = 'changed') AS changed, \
+             COUNT(*) FILTER (WHERE result = 'unchanged') AS unchanged, \
+             COUNT(*) FILTER (WHERE result = 'removed') AS removed FROM ( \
+             SELECT findings.outcome AS result, findings.outcome_at AS settled_at, findings.id \
+             FROM findings JOIN reviews ON reviews.id = findings.review_id \
+             WHERE reviews.repository_id = ?1 AND findings.outcome IS NOT NULL \
+             UNION ALL \
+             SELECT 'removed', dismissed_at, id FROM dismissed_findings \
+             WHERE repository_id = ?1 \
+             ORDER BY settled_at DESC, id DESC LIMIT ?2)",
+        )
+        .bind(repository_id)
+        .bind(SETTLED_COMMENTS)
+        .fetch_one(connection(tx)?)
+        .await?;
+        Ok(CommentResults {
+            changed: count(&row, "changed")?,
+            unchanged: count(&row, "unchanged")?,
+            removed: count(&row, "removed")?,
         })
     }
 
@@ -269,6 +335,10 @@ impl LessonStore for SqliteStore {
         .await?;
         Ok(())
     }
+}
+
+fn count(row: &SqliteRow, column: &str) -> Result<u64, StoreError> {
+    integer(row.try_get::<i64, _>(column)?)
 }
 
 fn found(rows: u64) -> Result<(), StoreError> {
