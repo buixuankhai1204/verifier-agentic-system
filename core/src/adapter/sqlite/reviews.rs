@@ -193,6 +193,51 @@ pub(super) async fn list_with_status(
     })
 }
 
+pub(super) async fn unsettled_posted(
+    connection: &mut SqliteConnection,
+    repository_id: Uuid,
+    limit: u32,
+) -> Result<Vec<Review>, StoreError> {
+    sqlx::query(
+        "SELECT * FROM reviews WHERE repository_id = ? AND status = ? \
+         AND outcome_settled_at IS NULL ORDER BY outcome_checked_at, created_at, id LIMIT ?",
+    )
+    .bind(repository_id)
+    .bind(status_name(ReviewStatus::Posted))
+    .bind(limit)
+    .fetch_all(connection)
+    .await?
+    .iter()
+    .map(read)
+    .collect()
+}
+
+pub(super) async fn mark_outcome_checked(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE reviews SET outcome_checked_at = ? WHERE id = ?")
+        .bind(at)
+        .bind(id)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn settle_outcomes(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE reviews SET outcome_settled_at = ? WHERE id = ?")
+        .bind(at)
+        .bind(id)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
 pub(super) fn read(row: &SqliteRow) -> Result<Review, StoreError> {
     let coverage: String = row.try_get("coverage")?;
     let served_models: String = row.try_get("served_models")?;

@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::finding::{
+    DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
+};
 use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
@@ -22,9 +25,10 @@ use pr_reviewer_core::platform::port::code_reader::{
     CodeReader, CodeReaderError, CommitId, FileContent, Listing, RemoteRepository, SearchResults,
 };
 use pr_reviewer_core::platform::port::secret_store::{SecretError, SecretKind, SecretStore};
-use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor, Tx};
+use pr_reviewer_core::platform::port::store::{CommentOutcome, Store, StoreError, Transactor, Tx};
 use pr_reviewer_core::usecase::learn::Learn;
 use pr_reviewer_core::usecase::post_review::PostReview;
+use pr_reviewer_core::usecase::record_outcomes::RecordOutcomes;
 use pr_reviewer_core::usecase::run_review::RunReview;
 use pr_reviewer_core::usecase::scan::{
     DrainQueue, ReadScanStatus, Recover, RepositoryScan, ReviewNow, ReviewNowError, Scan,
@@ -90,6 +94,12 @@ struct GitHub {
     seeded: Mutex<Vec<String>>,
     feedback_read: Mutex<Vec<u64>>,
     pull_reads: Mutex<Vec<String>>,
+    closed: Mutex<Vec<PullRequest>>,
+    submissions: Mutex<Vec<(u64, Submission)>>,
+    line_comments: Mutex<Vec<(u64, ReviewComment)>>,
+    unreadable_pulls: Mutex<HashSet<u64>>,
+    unreadable_comments: Mutex<HashSet<u64>>,
+    pulls_fetched: Mutex<Vec<u64>>,
 }
 
 impl GitHub {
@@ -151,14 +161,17 @@ impl CodeHost for GitHub {
         _repo: &RepoName,
         number: u64,
     ) -> Result<PullRequest, CodeHostError> {
-        Ok(self
-            .pulls
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|pull| pull.number == number)
-            .cloned()
-            .expect("an open pull request"))
+        self.pulls_fetched.lock().unwrap().push(number);
+        if self.unreadable_pulls.lock().unwrap().contains(&number) {
+            return Err(CodeHostError::Forbidden("no access".to_owned()));
+        }
+        let closed = self.closed.lock().unwrap().clone();
+        let open = self.pulls.lock().unwrap().clone();
+        Ok(closed
+            .into_iter()
+            .chain(open)
+            .find(|found| found.number == number)
+            .unwrap_or_else(|| pull(number, "task/elsewhere")))
     }
 
     async fn changed_files(
@@ -181,7 +194,17 @@ impl CodeHost for GitHub {
         number: u64,
     ) -> Result<Vec<ReviewComment>, CodeHostError> {
         self.feedback_read.lock().unwrap().push(number);
-        Ok(Vec::new())
+        if self.unreadable_comments.lock().unwrap().contains(&number) {
+            return Err(CodeHostError::Forbidden("no comments".to_owned()));
+        }
+        Ok(self
+            .line_comments
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(pull, _)| *pull == number)
+            .map(|(_, comment)| comment.clone())
+            .collect())
     }
 
     async fn issue_comments(
@@ -240,9 +263,13 @@ impl CodeHost for GitHub {
         _token: &SecretString,
         _repo: &RepoName,
         number: u64,
-        _review: &Submission,
+        review: &Submission,
     ) -> Result<u64, CodeHostError> {
         self.posted.lock().unwrap().push(number);
+        self.submissions
+            .lock()
+            .unwrap()
+            .push((number, review.clone()));
         if *self.refuses_posts.lock().unwrap() {
             return Err(CodeHostError::Unprocessable("no".to_owned()));
         }
@@ -365,7 +392,7 @@ struct App {
     state: Arc<ScanState>,
     wake: Arc<tokio::sync::Notify>,
     echoes_the_key: bool,
-    _data: TempDir,
+    data: TempDir,
 }
 
 impl App {
@@ -380,7 +407,7 @@ impl App {
             state: Arc::new(ScanState::default()),
             wake: Arc::new(tokio::sync::Notify::new()),
             echoes_the_key: false,
-            _data: data,
+            data,
         }
     }
 
@@ -437,6 +464,12 @@ impl App {
                 providers: Arc::new(Providers {
                     echoes_the_key: self.echoes_the_key,
                 }),
+            },
+            outcomes: RecordOutcomes {
+                transactor: self.store.clone(),
+                store: self.store.clone(),
+                secrets: Arc::new(Secrets),
+                host: self.github.clone(),
             },
             state: self.state.clone(),
             wake: self.wake.clone(),
@@ -1361,4 +1394,424 @@ async fn a_finished_scan_now_wakes_the_scanner_loop() {
     tokio::time::timeout(std::time::Duration::from_secs(2), app.wake.notified())
         .await
         .expect("the loop is woken when the scan ends");
+}
+
+fn line_finding(review_id: Uuid, path: &str, body: &str) -> Finding {
+    Finding {
+        id: Uuid::new_v4(),
+        review_id,
+        severity: Severity::ShouldFix,
+        verdict: Verdict::Confirmed,
+        location: Some(Location {
+            path: path.to_owned(),
+            line: 7,
+            side: DiffSide::Right,
+        }),
+        placement: Placement::Line,
+        scenario: None,
+        body: body.to_owned(),
+        trail: Vec::new(),
+        lesson_id: None,
+    }
+}
+
+impl App {
+    async fn posted(&self, repository_id: Uuid, number: u64, findings: &[(&str, &str)]) -> Uuid {
+        let review_id = self.draft(repository_id, number).await;
+        let findings: Vec<Finding> = findings
+            .iter()
+            .map(|(path, body)| line_finding(review_id, path, body))
+            .collect();
+        self.post(review_id, number, &findings).await;
+        review_id
+    }
+
+    async fn draft(&self, repository_id: Uuid, number: u64) -> Uuid {
+        self.stored(repository_id, number, ReviewStatus::Draft)
+            .await
+    }
+
+    async fn post(&self, review_id: Uuid, number: u64, findings: &[Finding]) {
+        let mut tx = self.store.begin().await.unwrap();
+        self.store
+            .insert_findings(tx.as_mut(), findings)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        self.github.open(pull(number, "task/a"));
+        let posting = PostReview {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+            secrets: Arc::new(Secrets),
+            host: self.github.clone(),
+        };
+        let review = posting.post(review_id).await.unwrap();
+        assert_eq!(review.state().status, ReviewStatus::Posted);
+        self.github
+            .pulls
+            .lock()
+            .unwrap()
+            .retain(|open| open.number != number);
+    }
+
+    async fn sql(&self) -> sqlx::SqlitePool {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.data.path().join("test.sqlite"));
+        sqlx::SqlitePool::connect_with(options).await.unwrap()
+    }
+
+    async fn outcomes(&self, review_id: Uuid) -> Vec<(Option<String>, Option<DateTime<Utc>>)> {
+        sqlx::query_as(
+            "SELECT outcome, outcome_at FROM findings WHERE review_id = ? ORDER BY rowid",
+        )
+        .bind(review_id)
+        .fetch_all(&self.sql().await)
+        .await
+        .unwrap()
+    }
+
+    async fn results(&self, review_id: Uuid) -> Vec<Option<String>> {
+        self.outcomes(review_id)
+            .await
+            .into_iter()
+            .map(|(outcome, _)| outcome)
+            .collect()
+    }
+
+    async fn scan_error(&self) -> Option<String> {
+        let status = ReadScanStatus {
+            transactor: self.store.clone(),
+            store: self.store.clone(),
+            state: self.state.clone(),
+        }
+        .run(Utc::now(), PageRequest::new(1, 20))
+        .await
+        .unwrap();
+        status.repositories.items[0].error.clone()
+    }
+}
+
+impl GitHub {
+    fn merge(&self, number: u64) {
+        self.closed.lock().unwrap().push(PullRequest {
+            closed: true,
+            merged_at: Some(Utc::now()),
+            ..pull(number, "task/a")
+        });
+    }
+
+    fn close(&self, number: u64) {
+        self.closed.lock().unwrap().push(PullRequest {
+            closed: true,
+            ..pull(number, "task/a")
+        });
+    }
+
+    fn echo(&self, number: u64, outdated: &[usize]) {
+        let submissions = self.submissions.lock().unwrap();
+        let (_, submission) = submissions
+            .iter()
+            .find(|(pull, _)| *pull == number)
+            .expect("a posted review");
+        for (index, comment) in submission.comments.iter().enumerate() {
+            let line = (!outdated.contains(&index)).then_some(comment.line);
+            self.comment(
+                number,
+                Some(500 + number),
+                index as u64,
+                (&comment.path, &comment.body),
+                line,
+            );
+        }
+    }
+
+    fn comment(
+        &self,
+        number: u64,
+        review_id: Option<u64>,
+        id: u64,
+        (path, body): (&str, &str),
+        line: Option<u64>,
+    ) {
+        self.line_comments.lock().unwrap().push((
+            number,
+            ReviewComment {
+                id,
+                review_id,
+                in_reply_to: None,
+                author: None,
+                body: body.to_owned(),
+                path: path.to_owned(),
+                line,
+                reaction_count: 0,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+        ));
+    }
+
+    fn fetched(&self, number: u64) -> usize {
+        let fetched = self.pulls_fetched.lock().unwrap();
+        fetched.iter().filter(|found| **found == number).count()
+    }
+}
+
+fn results(expected: &[Option<&str>]) -> Vec<Option<String>> {
+    expected
+        .iter()
+        .map(|outcome| outcome.map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_merge_records_outdated_comments_as_changed_and_the_others_as_unchanged_once() {
+    let app = App::new().await;
+    let web = app.watch("web", false).await;
+    let review = app.draft(web, 1).await;
+    let step = |role, line| TrailStep {
+        role,
+        path: "src/a.rs".to_owned(),
+        line,
+        side: DiffSide::Right,
+        checked: true,
+    };
+    let mut traced = line_finding(review, "src/a.rs", "the lock is held\r\nacross the call");
+    traced.trail = vec![step(TrailRole::Cause, 3), step(TrailRole::Breaks, 7)];
+    let other = line_finding(review, "src/b.rs", "ask @someone about this");
+    app.post(review, 1, &[traced, other]).await;
+    app.github.echo(1, &[0]);
+    app.github.merge(1);
+    let now = Utc::now();
+
+    app.scanner().run(now).await.unwrap();
+
+    let first = app.outcomes(review).await;
+    assert_eq!(
+        first,
+        [
+            (Some("changed".to_owned()), Some(now)),
+            (Some("unchanged".to_owned()), Some(now))
+        ]
+    );
+    let fetched = app.github.fetched(1);
+
+    app.scanner().run(now + TimeDelta::hours(1)).await.unwrap();
+
+    assert_eq!(app.outcomes(review).await, first);
+    assert_eq!(app.github.fetched(1), fetched);
+}
+
+#[tokio::test]
+async fn only_this_reviews_own_line_comments_with_the_same_path_and_body_are_matched() {
+    let app = App::new().await;
+    let web = app.watch("web", false).await;
+    let review = app.draft(web, 1).await;
+    let kept = line_finding(review, "src/a.rs", "off by one");
+    let mut rejected = line_finding(review, "src/a.rs", "off by one");
+    rejected.verdict = Verdict::Rejected {
+        reason: "not real".to_owned(),
+    };
+    let mut summary = line_finding(review, "src/a.rs", "off by one");
+    summary.placement = Placement::Summary;
+    app.post(review, 1, &[rejected, summary, kept]).await;
+    let posted = app.github.submissions.lock().unwrap()[0].1.comments[0]
+        .body
+        .clone();
+    let own = Some(501);
+    app.github
+        .comment(1, Some(999), 1, ("src/a.rs", &posted), None);
+    app.github.comment(1, None, 2, ("src/a.rs", &posted), None);
+    app.github.comment(1, own, 3, ("src/b.rs", &posted), None);
+    app.github.comment(1, own, 4, ("src/a.rs", "other"), None);
+    app.github.comment(1, own, 6, ("src/a.rs", &posted), None);
+    app.github.line_comments.lock().unwrap()[4].1.in_reply_to = Some(3);
+    app.github
+        .comment(1, own, 7, ("src/a.rs", &posted), Some(7));
+    app.github.merge(1);
+
+    app.scan().await;
+
+    assert_eq!(
+        app.results(review).await,
+        results(&[None, None, Some("unchanged")])
+    );
+}
+
+#[tokio::test]
+async fn two_identical_comments_are_each_matched_once_in_posting_order() {
+    let app = App::new().await;
+    let web = app.watch("web", false).await;
+    let review = app
+        .posted(web, 1, &[("src/a.rs", "same"), ("src/a.rs", "same")])
+        .await;
+    app.github.echo(1, &[1]);
+    app.github.line_comments.lock().unwrap().reverse();
+    app.github.merge(1);
+
+    app.scan().await;
+
+    assert_eq!(
+        app.results(review).await,
+        results(&[Some("unchanged"), Some("changed")])
+    );
+}
+
+#[tokio::test]
+async fn an_open_pull_request_is_read_again_and_a_closed_unmerged_one_is_not() {
+    let app = App::new().await;
+    let web = app.watch("web", false).await;
+    let open = app.posted(web, 1, &[("src/a.rs", "open")]).await;
+    let closed = app.posted(web, 2, &[("src/a.rs", "closed")]).await;
+    app.github.echo(1, &[0]);
+    app.github.echo(2, &[0]);
+    app.github.close(2);
+    let posted = (app.github.fetched(1), app.github.fetched(2));
+
+    app.scan().await;
+    app.scan().await;
+
+    assert_eq!(app.results(open).await, results(&[None]));
+    assert_eq!(app.results(closed).await, results(&[None]));
+    assert_eq!(app.github.fetched(1), posted.0 + 2);
+    assert_eq!(app.github.fetched(2), posted.1 + 1);
+    assert_eq!(app.scan_error().await, None);
+
+    app.github.merge(1);
+    app.scan().await;
+
+    assert_eq!(app.results(open).await, results(&[Some("changed")]));
+}
+
+#[tokio::test]
+async fn an_unreadable_outcome_is_reported_without_stopping_the_rest_and_is_read_again() {
+    for comments_fail in [false, true] {
+        let app = App::new().await;
+        let web = app.watch("web", false).await;
+        let failing = app.posted(web, 1, &[("src/a.rs", "one")]).await;
+        let other = app.posted(web, 2, &[("src/a.rs", "two")]).await;
+        app.github.echo(1, &[0]);
+        app.github.echo(2, &[0]);
+        app.github.merge(1);
+        app.github.merge(2);
+        app.github.open(pull(3, "task/new"));
+        let unreadable = if comments_fail {
+            &app.github.unreadable_comments
+        } else {
+            &app.github.unreadable_pulls
+        };
+        unreadable.lock().unwrap().insert(1);
+        app.github.seeded.lock().unwrap().clear();
+
+        app.scan().await;
+
+        let error = app.scan_error().await.unwrap();
+        assert!(error.contains("comments on #1"), "{error}");
+        assert_eq!(app.results(failing).await, results(&[None]));
+        assert_eq!(app.results(other).await, results(&[Some("changed")]));
+        assert_eq!(app.numbers().await, [1, 2, 3]);
+        assert_eq!(*app.github.seeded.lock().unwrap(), ["web"]);
+
+        app.github.unreadable_comments.lock().unwrap().clear();
+        app.github.unreadable_pulls.lock().unwrap().clear();
+        app.scan().await;
+
+        assert_eq!(app.results(failing).await, results(&[Some("changed")]));
+        assert_eq!(app.scan_error().await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_review_the_database_refuses_is_reported_and_put_behind_without_stopping_the_others() {
+    for (merged, broken) in [
+        (
+            true,
+            "CREATE TRIGGER broken BEFORE UPDATE OF outcome ON findings WHEN OLD.body = 'one' \
+             BEGIN SELECT RAISE(ABORT, 'broken row'); END",
+        ),
+        (
+            false,
+            "CREATE TRIGGER broken BEFORE UPDATE OF outcome_checked_at ON reviews \
+             WHEN OLD.number = 1 BEGIN SELECT RAISE(ABORT, 'broken row'); END",
+        ),
+    ] {
+        let app = App::new().await;
+        let web = app.watch("web", false).await;
+        let failing = app.posted(web, 1, &[("src/a.rs", "one")]).await;
+        let other = app.posted(web, 2, &[("src/a.rs", "two")]).await;
+        app.github.echo(1, &[0]);
+        app.github.echo(2, &[0]);
+        if merged {
+            app.github.merge(1);
+        }
+        app.github.merge(2);
+        sqlx::query(broken).execute(&app.sql().await).await.unwrap();
+
+        app.scan().await;
+
+        let error = app.scan_error().await.unwrap();
+        assert!(error.contains("broken row"), "{error}");
+        assert_eq!(app.results(failing).await, results(&[None]));
+        assert_eq!(app.results(other).await, results(&[Some("changed")]));
+        let checked: bool = sqlx::query_scalar(
+            "SELECT outcome_checked_at IS NOT NULL FROM reviews WHERE number = 1",
+        )
+        .fetch_one(&app.sql().await)
+        .await
+        .unwrap();
+        assert_eq!(checked, merged);
+    }
+}
+
+#[tokio::test]
+async fn a_merged_review_behind_twenty_open_or_unreadable_ones_is_recorded_on_the_next_scan() {
+    for unreadable in [false, true] {
+        let app = App::new().await;
+        let web = app.watch("web", false).await;
+        for number in 1..=20 {
+            app.posted(web, number, &[]).await;
+        }
+        let last = app.posted(web, 21, &[("src/a.rs", "late")]).await;
+        app.github.echo(21, &[0]);
+        app.github.merge(21);
+        if unreadable {
+            app.github.unreadable_pulls.lock().unwrap().extend(1..=20);
+        }
+
+        app.scan().await;
+
+        assert_eq!(app.results(last).await, results(&[None]));
+
+        app.scan().await;
+
+        assert_eq!(app.results(last).await, results(&[Some("changed")]));
+    }
+}
+
+#[tokio::test]
+async fn an_outcome_already_recorded_is_not_written_again() {
+    let app = App::new().await;
+    let web = app.watch("web", false).await;
+    let review = app.posted(web, 1, &[("src/a.rs", "one")]).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM findings")
+        .fetch_one(&app.sql().await)
+        .await
+        .unwrap();
+    let first = Utc::now();
+
+    for (outcome, at) in [
+        (CommentOutcome::Unchanged, first),
+        (CommentOutcome::Changed, first + TimeDelta::hours(1)),
+    ] {
+        let mut tx = app.store.begin().await.unwrap();
+        app.store
+            .record_outcome(tx.as_mut(), id, outcome, at)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    assert_eq!(
+        app.outcomes(review).await,
+        [(Some("unchanged".to_owned()), Some(first))]
+    );
 }

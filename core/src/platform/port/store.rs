@@ -19,6 +19,12 @@ pub enum StoreError {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentOutcome {
+    Changed,
+    Unchanged,
+}
+
 #[async_trait]
 pub trait Transaction: Send {
     async fn commit(self: Box<Self>) -> Result<(), StoreError>;
@@ -111,6 +117,35 @@ pub trait Store: Send + Sync {
         &self,
         tx: &mut Tx,
         id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
+
+    async fn unsettled_posted_reviews(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<Review>, StoreError>;
+
+    async fn mark_outcome_checked(
+        &self,
+        tx: &mut Tx,
+        review_id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
+
+    async fn record_outcome(
+        &self,
+        tx: &mut Tx,
+        finding_id: Uuid,
+        outcome: CommentOutcome,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
+
+    async fn settle_outcomes(
+        &self,
+        tx: &mut Tx,
+        review_id: Uuid,
         at: DateTime<Utc>,
     ) -> Result<(), StoreError>;
 }
