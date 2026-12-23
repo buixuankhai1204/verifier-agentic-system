@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::anchoring::clean_text;
@@ -164,7 +165,9 @@ impl RemoveComment {
             comment(self.store.as_ref(), &mut *tx, finding_id).await?;
         findings.remove(at);
         review.revise(summary_of(&findings))?;
-        self.store.delete_finding(&mut *tx, finding_id).await?;
+        self.store
+            .dismiss_finding(&mut *tx, finding_id, Utc::now())
+            .await?;
         self.store.update_review(&mut *tx, &review).await?;
         tx.commit().await?;
         Ok(())

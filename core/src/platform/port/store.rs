@@ -107,5 +107,10 @@ pub trait Store: Send + Sync {
         body: &str,
     ) -> Result<(), StoreError>;
 
-    async fn delete_finding(&self, tx: &mut Tx, id: Uuid) -> Result<(), StoreError>;
+    async fn dismiss_finding(
+        &self,
+        tx: &mut Tx,
+        id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError>;
 }

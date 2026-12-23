@@ -179,8 +179,13 @@ impl Store for SqliteStore {
         findings::update_body(connection(tx)?, id, body).await
     }
 
-    async fn delete_finding(&self, tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
-        findings::delete(connection(tx)?, id).await
+    async fn dismiss_finding(
+        &self,
+        tx: &mut Tx,
+        id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        findings::dismiss(connection(tx)?, id, at).await
     }
 }
 

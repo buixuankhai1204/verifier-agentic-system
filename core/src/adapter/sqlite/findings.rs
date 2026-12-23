@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -96,15 +97,34 @@ pub(super) async fn update_body(
     id: Uuid,
     body: &str,
 ) -> Result<(), StoreError> {
-    let updated = sqlx::query("UPDATE findings SET body = ? WHERE id = ?")
-        .bind(body)
-        .bind(id)
-        .execute(connection)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE findings SET original_body = COALESCE(original_body, CASE WHEN body <> ?1 THEN body END), \
+         body = ?1 WHERE id = ?2",
+    )
+    .bind(body)
+    .bind(id)
+    .execute(connection)
+    .await?;
     changed(updated.rows_affected())
 }
 
-pub(super) async fn delete(connection: &mut SqliteConnection, id: Uuid) -> Result<(), StoreError> {
+pub(super) async fn dismiss(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO dismissed_findings (id, repository_id, review_id, severity, path, line, \
+         body, original_body, lesson_id, dismissed_at) \
+         SELECT findings.id, reviews.repository_id, findings.review_id, findings.severity, \
+         findings.path, findings.line, findings.body, findings.original_body, \
+         findings.lesson_id, ?2 FROM findings JOIN reviews ON reviews.id = findings.review_id \
+         WHERE findings.id = ?1",
+    )
+    .bind(id)
+    .bind(at)
+    .execute(&mut *connection)
+    .await?;
     let deleted = sqlx::query("DELETE FROM findings WHERE id = ?")
         .bind(id)
         .execute(connection)

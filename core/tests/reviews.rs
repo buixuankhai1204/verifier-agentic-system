@@ -15,6 +15,8 @@ use pr_reviewer_core::usecase::reviews::{
     EditComment, ListFindings, ListReviews, RemoveComment, ReviewsError,
 };
 use pr_reviewer_core::usecase::run_review::summary_of;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
+use sqlx::{ConnectOptions, Row, SqliteConnection};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -24,7 +26,21 @@ struct Drafted {
     line: Uuid,
     summary: Uuid,
     rejected: Uuid,
-    _data: TempDir,
+    repository: Uuid,
+    data: TempDir,
+}
+
+#[derive(Debug, PartialEq)]
+struct Dismissed {
+    id: Uuid,
+    repository: Uuid,
+    review: Uuid,
+    severity: String,
+    path: Option<String>,
+    line: Option<u32>,
+    body: String,
+    original_body: Option<String>,
+    lesson: Option<Uuid>,
 }
 
 impl Drafted {
@@ -97,7 +113,8 @@ impl Drafted {
             line: findings[0].id,
             summary: findings[1].id,
             rejected: findings[2].id,
-            _data: data,
+            repository: repository.id,
+            data,
         }
     }
 
@@ -115,6 +132,42 @@ impl Drafted {
             store: self.store.clone(),
         };
         flow.run(finding).await
+    }
+
+    async fn database(&self) -> SqliteConnection {
+        SqliteConnectOptions::new()
+            .filename(self.data.path().join("app.sqlite"))
+            .connect()
+            .await
+            .unwrap()
+    }
+
+    async fn dismissed(&self) -> Vec<Dismissed> {
+        sqlx::query("SELECT * FROM dismissed_findings ORDER BY rowid")
+            .fetch_all(&mut self.database().await)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row: &SqliteRow| Dismissed {
+                id: row.get("id"),
+                repository: row.get("repository_id"),
+                review: row.get("review_id"),
+                severity: row.get("severity"),
+                path: row.get("path"),
+                line: row.get("line"),
+                body: row.get("body"),
+                original_body: row.get("original_body"),
+                lesson: row.get("lesson_id"),
+            })
+            .collect()
+    }
+
+    async fn original_body(&self, finding: Uuid) -> Option<String> {
+        sqlx::query_scalar("SELECT original_body FROM findings WHERE id = ?")
+            .bind(finding)
+            .fetch_one(&mut self.database().await)
+            .await
+            .unwrap()
     }
 
     async fn review(&self) -> Review {
@@ -193,6 +246,8 @@ async fn a_review_that_is_no_longer_a_draft_refuses_changes_and_keeps_its_commen
     assert_eq!(removal, Err(ReviewsError::NotADraft(NotADraft)));
     assert_eq!(drafted.review().await, before);
     assert_eq!(before.state().status, ReviewStatus::Posting);
+    assert_eq!(drafted.dismissed().await, []);
+    assert_eq!(drafted.original_body(drafted.line).await, None);
     assert_eq!(
         drafted.bodies().await,
         ["On the line.", "In the summary.", "Dropped."]
@@ -209,6 +264,7 @@ async fn a_rejected_candidate_stays_on_the_record() {
     assert_eq!(edit, Err(ReviewsError::UnknownComment));
     assert_eq!(removal, Err(ReviewsError::UnknownComment));
     assert_eq!(drafted.bodies().await.len(), 3);
+    assert_eq!(drafted.dismissed().await, []);
 }
 
 #[tokio::test]
@@ -221,6 +277,109 @@ async fn a_comment_removed_twice_is_reported_gone() {
 
     assert_eq!(again, Err(ReviewsError::UnknownComment));
     assert_eq!(edit, Err(ReviewsError::UnknownComment));
+    assert_eq!(drafted.dismissed().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_removed_comment_is_kept_apart_with_its_text_place_and_lesson() {
+    let drafted = Drafted::start().await;
+    let lesson = Uuid::new_v4();
+    sqlx::query("UPDATE findings SET lesson_id = ? WHERE id = ?")
+        .bind(lesson)
+        .bind(drafted.line)
+        .execute(&mut drafted.database().await)
+        .await
+        .unwrap();
+
+    drafted.remove(drafted.line).await.unwrap();
+
+    assert_eq!(drafted.bodies().await, ["In the summary.", "Dropped."]);
+    assert_eq!(
+        drafted.dismissed().await,
+        [Dismissed {
+            id: drafted.line,
+            repository: drafted.repository,
+            review: drafted.review,
+            severity: "nit".to_owned(),
+            path: Some("src/a.rs".to_owned()),
+            line: Some(3),
+            body: "On the line.".to_owned(),
+            original_body: None,
+            lesson: Some(lesson),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_removal_that_cannot_finish_keeps_the_comment_and_records_nothing() {
+    let drafted = Drafted::start().await;
+    sqlx::query(
+        "CREATE TRIGGER refuse_review_update BEFORE UPDATE ON reviews \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .execute(&mut drafted.database().await)
+    .await
+    .unwrap();
+
+    let removal = drafted.remove(drafted.line).await;
+
+    assert!(
+        matches!(removal, Err(ReviewsError::Store(_))),
+        "{removal:?}"
+    );
+    assert_eq!(drafted.dismissed().await, []);
+    assert_eq!(drafted.bodies().await.len(), 3);
+}
+
+#[tokio::test]
+async fn removing_one_comment_twice_at_once_keeps_one_record() {
+    let drafted = Drafted::start().await;
+
+    let (first, second) = tokio::join!(drafted.remove(drafted.line), drafted.remove(drafted.line));
+
+    assert_ne!(first.is_ok(), second.is_ok(), "{first:?} {second:?}");
+    assert_eq!(drafted.dismissed().await.len(), 1);
+}
+
+#[tokio::test]
+async fn later_edits_keep_the_text_the_model_wrote() {
+    let drafted = Drafted::start().await;
+
+    drafted
+        .edit(drafted.line, "First rewording.")
+        .await
+        .unwrap();
+    drafted
+        .edit(drafted.line, "Second rewording.")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        drafted.original_body(drafted.line).await.as_deref(),
+        Some("On the line.")
+    );
+    assert_eq!(drafted.bodies().await[0], "Second rewording.");
+}
+
+#[tokio::test]
+async fn saving_unchanged_text_keeps_no_original() {
+    let drafted = Drafted::start().await;
+
+    drafted.edit(drafted.line, "On the line.").await.unwrap();
+
+    assert_eq!(drafted.original_body(drafted.line).await, None);
+}
+
+#[tokio::test]
+async fn removing_an_edited_comment_records_the_model_text_beside_the_edit() {
+    let drafted = Drafted::start().await;
+    drafted.edit(drafted.line, "Reworded.").await.unwrap();
+
+    drafted.remove(drafted.line).await.unwrap();
+
+    let dismissed = drafted.dismissed().await;
+    assert_eq!(dismissed[0].body, "Reworded.");
+    assert_eq!(dismissed[0].original_body.as_deref(), Some("On the line."));
 }
 
 #[tokio::test]
