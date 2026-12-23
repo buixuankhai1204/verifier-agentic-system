@@ -1090,6 +1090,7 @@ async fn an_install_from_before_learning_reads_its_findings_and_lessons_unchange
             author: Some("octo".to_owned()),
             excerpt: "Empty input panics.".to_owned(),
         }],
+        origin: None,
         created_at: at(0),
     };
     let mut old = raw(&database.path()).await;
@@ -1253,6 +1254,7 @@ async fn a_lesson_named_by_a_finding_and_a_removed_comment_can_still_be_deleted(
         text: "Check the empty case.".to_owned(),
         path: None,
         evidence: Vec::new(),
+        origin: None,
         created_at: at(0),
     };
     let mut tx = store.begin().await.unwrap();

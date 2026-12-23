@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::domain::budget::TokenBudget;
 use crate::domain::lesson::{
-    Evidence, EvidenceSource, LESSON_TEXT_BYTES, Lesson, LessonStatus, path_glob,
+    Evidence, EvidenceSource, LESSON_TEXT_BYTES, Lesson, LessonOrigin, LessonStatus, path_glob,
 };
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::repository::{Repository, Settings};
@@ -21,7 +21,7 @@ use crate::platform::port::code_host::{
     Account, CodeHost, CodeHostError, CommentKind, Commit, RepoName, ReviewComment,
 };
 use crate::platform::port::code_reader::{CodeReader, CodeReaderError, CommitId, RemoteRepository};
-use crate::platform::port::lesson_store::LessonStore;
+use crate::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
 use crate::platform::port::secret_store::{SecretError, SecretKind, SecretStore};
 use crate::platform::port::store::{Store, StoreError, Transactor, Tx};
 use crate::usecase::agent_loop::{AgentLoop, AgentLoopError, Pass, RunReport, ToolOutput, Tools};
@@ -65,10 +65,21 @@ pub enum LearnError {
     Agent(#[from] AgentLoopError),
     #[error("the model sent output the app cannot read: {0}")]
     InvalidOutput(String),
+    #[error("{}", joined(.0))]
+    Passes(Vec<LearnError>),
+}
+
+fn joined(failures: &[LearnError]) -> String {
+    failures
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 struct Item {
     key: String,
+    origin: LessonOrigin,
     evidence: Evidence,
     material: Value,
 }
@@ -211,17 +222,48 @@ impl Learn {
     pub async fn run(&self, repository_id: Uuid, now: DateTime<Utc>) -> Result<usize, LearnError> {
         let job = self.load(repository_id, now).await?;
         let mut proposed = 0;
-        if job.repository.feedback_mark.is_none() {
-            let documents = self.documents(&job).await?;
-            proposed += self
-                .propose(&job, prompts::FIRST, documents, DateTime::UNIX_EPOCH)
-                .await?;
+        let mut failures = Vec::new();
+        let mut seeded = job.repository.feedback_mark.is_some();
+        if !seeded {
+            match self.document_pass(&job).await {
+                Ok(inserted) => {
+                    proposed += inserted;
+                    seeded = true;
+                }
+                Err(error) => failures.push(error),
+            }
         }
-        let feedback = self.feedback(&job).await?;
-        proposed += self
-            .propose(&job, prompts::FEEDBACK, feedback, job.now)
-            .await?;
-        Ok(proposed)
+        match self.feedback_pass(&job, seeded.then_some(job.now)).await {
+            Ok(inserted) => proposed += inserted,
+            Err(error) => failures.push(error),
+        }
+        if !failures.is_empty() {
+            tracing::warn!(
+                repository = %job.repository.id,
+                failed = failures.len(),
+                "learning passes failed"
+            );
+        }
+        match failures.len() {
+            0 => Ok(proposed),
+            1 => Err(failures.remove(0)),
+            _ => Err(LearnError::Passes(failures)),
+        }
+    }
+
+    async fn document_pass(&self, job: &Job) -> Result<usize, LearnError> {
+        let documents = self.documents(job).await?;
+        self.propose(job, prompts::FIRST, documents, Some(DateTime::UNIX_EPOCH))
+            .await
+    }
+
+    async fn feedback_pass(
+        &self,
+        job: &Job,
+        mark: Option<DateTime<Utc>>,
+    ) -> Result<usize, LearnError> {
+        let items = self.feedback(job).await?;
+        self.propose(job, prompts::FEEDBACK, items, mark).await
     }
 
     async fn load(&self, repository_id: Uuid, now: DateTime<Utc>) -> Result<Job, LearnError> {
@@ -284,6 +326,7 @@ impl Learn {
             };
             documents.push(Item {
                 key: format!("file:{path}"),
+                origin: LessonOrigin::Document,
                 evidence: Evidence {
                     source: EvidenceSource::File,
                     reference: format!("{path}@{head}"),
@@ -330,7 +373,7 @@ impl Learn {
         for pull in &posted.pulls {
             items.extend(self.on_pull(job, &posted, pull, &mut writers).await?);
         }
-        let items = self.unseen(job.repository.id, items).await?;
+        let items = self.unread(job.repository.id, items).await?;
         written_by_writers(&mut writers, items).await
     }
 
@@ -483,9 +526,30 @@ impl Learn {
             .collect())
     }
 
-    async fn unseen(&self, repository_id: Uuid, items: Vec<Item>) -> Result<Vec<Item>, LearnError> {
-        let keys: Vec<String> = items.iter().map(|item| item.key.clone()).collect();
+    async fn unread(
+        &self,
+        repository_id: Uuid,
+        feedback: Vec<Item>,
+    ) -> Result<Vec<Item>, LearnError> {
         let mut tx = self.transactor.begin().await?;
+        let mut items = Vec::new();
+        for page in 1.. {
+            let found = self
+                .lessons
+                .corrections(
+                    &mut *tx,
+                    repository_id,
+                    PageRequest::new(page, MAX_PER_PAGE),
+                )
+                .await?;
+            let last = found.items.len() < MAX_PER_PAGE as usize;
+            items.extend(found.items.into_iter().map(corrected));
+            if last {
+                break;
+            }
+        }
+        items.extend(feedback);
+        let keys: Vec<String> = items.iter().map(|item| item.key.clone()).collect();
         let seen = self
             .lessons
             .learned_feedback(&mut *tx, repository_id, &keys)
@@ -502,7 +566,7 @@ impl Learn {
         job: &Job,
         task: &str,
         items: Vec<Item>,
-        mark: DateTime<Utc>,
+        mark: Option<DateTime<Utc>>,
     ) -> Result<usize, LearnError> {
         let items = within_cap(items);
         let proposals = if items.is_empty() {
@@ -531,7 +595,7 @@ impl Learn {
                 .map(|text| normalised(text))
                 .collect()
         };
-        let mut inserted = 0;
+        let mut origins = Vec::new();
         for proposal in proposals {
             let Ok(path) = path_glob(proposal.path.as_deref()) else {
                 continue;
@@ -558,16 +622,20 @@ impl Learn {
                     .iter()
                     .map(|id| items[id - 1].evidence.clone())
                     .collect(),
+                origin: origin_of(cited.iter().map(|id| items[id - 1].origin)),
                 created_at: job.now,
             };
             self.lessons.insert_lesson(&mut *tx, &lesson).await?;
-            inserted += 1;
+            origins.push(lesson.origin);
         }
-        self.lessons
-            .move_feedback_mark(&mut *tx, repository_id, mark)
-            .await?;
+        if let Some(mark) = mark {
+            self.lessons
+                .move_feedback_mark(&mut *tx, repository_id, mark)
+                .await?;
+        }
         tx.commit().await?;
-        Ok(inserted)
+        log_proposed(repository_id, &origins);
+        Ok(origins.len())
     }
 
     async fn known(&self, tx: &mut Tx, repository_id: Uuid) -> Result<Vec<String>, StoreError> {
@@ -657,6 +725,7 @@ fn item(
     material["text"] = json!(clip(body, BODY_BYTES));
     Some(Item {
         key,
+        origin: LessonOrigin::Feedback,
         evidence: Evidence {
             source,
             reference,
@@ -673,6 +742,10 @@ async fn written_by_writers(
 ) -> Result<Vec<Item>, LearnError> {
     let mut kept = Vec::new();
     for item in items {
+        if item.origin == LessonOrigin::Correction {
+            kept.push(item);
+            continue;
+        }
         let Some(login) = item.evidence.author.as_deref() else {
             continue;
         };
@@ -681,6 +754,62 @@ async fn written_by_writers(
         }
     }
     Ok(kept)
+}
+
+fn corrected(correction: Correction) -> Item {
+    let (prefix, act) = match correction.kind {
+        CorrectionKind::Removed => ("dismissed", "removed"),
+        CorrectionKind::Edited => ("edited", "edited"),
+    };
+    let reference = format!("pull/{}", correction.number);
+    let mut material = json!({
+        "source": reference,
+        "correction": act,
+        "path": correction.path,
+        "text": clip(&correction.body, BODY_BYTES),
+    });
+    if let Some(original) = correction
+        .original_body
+        .filter(|original| *original != correction.body)
+    {
+        material["model_text"] = json!(clip(&original, BODY_BYTES));
+    }
+    Item {
+        key: format!("{prefix}:{}", correction.finding_id),
+        origin: LessonOrigin::Correction,
+        evidence: Evidence {
+            source: EvidenceSource::ReviewComment,
+            reference,
+            author: None,
+            excerpt: clip(&correction.body, EXCERPT_BYTES),
+        },
+        material,
+    }
+}
+
+fn origin_of(mut cited: impl Iterator<Item = LessonOrigin>) -> Option<LessonOrigin> {
+    let first = cited.next()?;
+    Some(
+        cited
+            .find(|origin| *origin == LessonOrigin::Correction)
+            .unwrap_or(first),
+    )
+}
+
+fn log_proposed(repository_id: Uuid, origins: &[Option<LessonOrigin>]) {
+    let of = |wanted| {
+        origins
+            .iter()
+            .filter(|origin| **origin == Some(wanted))
+            .count()
+    };
+    tracing::info!(
+        repository = %repository_id,
+        document = of(LessonOrigin::Document),
+        feedback = of(LessonOrigin::Feedback),
+        correction = of(LessonOrigin::Correction),
+        "lessons proposed"
+    );
 }
 
 fn after_review<'a>(commits: &'a [Commit], pull: &'a Pull) -> impl Iterator<Item = &'a Commit> {

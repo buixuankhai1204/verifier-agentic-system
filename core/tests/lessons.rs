@@ -2,17 +2,19 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
 use pr_reviewer_core::adapter::sqlite::SqliteStore;
+use pr_reviewer_core::domain::finding::{Finding, Placement, Severity, Verdict};
 use pr_reviewer_core::domain::lesson::{
-    Evidence, EvidenceSource, InvalidLesson, Lesson, LessonStatus,
+    Evidence, EvidenceSource, InvalidLesson, Lesson, LessonOrigin, LessonStatus,
 };
 use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::repository::Repository;
 use pr_reviewer_core::domain::review::{
     Coverage, DraftContent, GithubIds, NewReview, Review, TokenUsage,
 };
-use pr_reviewer_core::platform::port::lesson_store::LessonStore;
+use pr_reviewer_core::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
 use pr_reviewer_core::platform::port::store::{Store, Transactor};
 use pr_reviewer_core::usecase::lessons::{LessonError, ManageLessons};
+use pr_reviewer_core::usecase::reviews::{EditComment, RemoveComment};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -58,6 +60,7 @@ fn lesson(repository_id: Uuid, status: LessonStatus, created_at: DateTime<Utc>) 
                 excerpt: "cents".to_owned(),
             })
             .to_vec(),
+        origin: Some(LessonOrigin::Correction),
         created_at,
     }
 }
@@ -232,4 +235,138 @@ async fn posted_reviews_leave_out_a_pull_request_still_being_posted() {
         .unwrap();
 
     assert_eq!((found.items, found.total), (vec![posted], 1));
+}
+
+async fn draft(store: &SqliteStore, repository_id: Uuid, number: u64, bodies: &[&str]) -> Review {
+    let mut review = review(store, repository_id, number, 'a', None).await;
+    review.start().unwrap();
+    review
+        .complete(DraftContent {
+            summary: String::new(),
+            coverage: Coverage::default(),
+            usage: TokenUsage::default(),
+            served_models: Vec::new(),
+        })
+        .unwrap();
+    let findings: Vec<Finding> = bodies
+        .iter()
+        .map(|body| Finding {
+            id: Uuid::now_v7(),
+            review_id: review.state().id,
+            severity: Severity::Nit,
+            verdict: Verdict::Confirmed,
+            location: None,
+            placement: Placement::Summary,
+            scenario: None,
+            body: (*body).to_owned(),
+            trail: Vec::new(),
+        })
+        .collect();
+    let mut tx = store.begin().await.unwrap();
+    store.update_review(tx.as_mut(), &review).await.unwrap();
+    store.insert_findings(tx.as_mut(), &findings).await.unwrap();
+    tx.commit().await.unwrap();
+    review
+}
+
+async fn post(store: &SqliteStore, mut review: Review) {
+    let mut tx = store.begin().await.unwrap();
+    review = store
+        .review(tx.as_mut(), review.state().id)
+        .await
+        .unwrap()
+        .unwrap();
+    review.start_posting().unwrap();
+    review
+        .mark_posted(GithubIds {
+            review_id: 9,
+            comment_ids: Vec::new(),
+        })
+        .unwrap();
+    store.update_review(tx.as_mut(), &review).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn corrections(store: &SqliteStore, repository_id: Uuid) -> Vec<Correction> {
+    let mut tx = store.begin().await.unwrap();
+    let found = store
+        .corrections(tx.as_mut(), repository_id, PageRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(found.total, found.items.len() as u64);
+    found.items
+}
+
+#[tokio::test]
+async fn removals_are_corrections_at_once_and_edits_only_after_their_review_is_posted() {
+    let (_directory, store, repository) = watching().await;
+    let review = draft(&store, repository, 4, &["drop me", "reword me", "keep me"]).await;
+    let mut tx = store.begin().await.unwrap();
+    let findings = store
+        .findings(tx.as_mut(), review.state().id, PageRequest::default())
+        .await
+        .unwrap()
+        .items;
+    tx.commit().await.unwrap();
+    let edit = EditComment {
+        transactor: store.clone(),
+        store: store.clone(),
+    };
+    let remove = RemoveComment {
+        transactor: store.clone(),
+        store: store.clone(),
+    };
+    remove.run(findings[0].id).await.unwrap();
+    edit.run(findings[1].id, "reworded").await.unwrap();
+    edit.run(findings[2].id, "changed").await.unwrap();
+    edit.run(findings[2].id, "keep me").await.unwrap();
+
+    let removed = Correction {
+        finding_id: findings[0].id,
+        kind: CorrectionKind::Removed,
+        number: 4,
+        path: None,
+        body: "drop me".to_owned(),
+        original_body: None,
+    };
+    assert_eq!(
+        corrections(&store, repository).await,
+        std::slice::from_ref(&removed)
+    );
+
+    post(&store, review).await;
+
+    let found = corrections(&store, repository).await;
+    assert_eq!(found.len(), 2);
+    assert!(found.contains(&removed));
+    assert!(found.contains(&Correction {
+        finding_id: findings[1].id,
+        kind: CorrectionKind::Edited,
+        number: 4,
+        path: None,
+        body: "reworded".to_owned(),
+        original_body: Some("reword me".to_owned()),
+    }));
+    assert!(corrections(&store, Uuid::new_v4()).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_lessons_origin_is_kept_and_may_be_unknown() {
+    let (_directory, store, repository) = watching().await;
+    let origins = [
+        None,
+        Some(LessonOrigin::Document),
+        Some(LessonOrigin::Feedback),
+        Some(LessonOrigin::Correction),
+        Some(LessonOrigin::Fix),
+    ];
+
+    for origin in origins {
+        let mut added = lesson(repository, LessonStatus::Proposed, day(1));
+        added.origin = origin;
+        add(&store, &added).await;
+        let mut tx = store.begin().await.unwrap();
+        let read = store.lesson(tx.as_mut(), added.id).await.unwrap();
+        assert_eq!(read, Some(added));
+    }
 }

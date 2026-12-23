@@ -52,6 +52,7 @@ impl Shell {
                     author: Some("maintainer".to_owned()),
                     excerpt: "Return early here.".to_owned(),
                 }],
+                origin: None,
                 created_at: Utc::now() - Duration::minutes(age.into()),
             };
             store.insert_lesson(&mut *tx, &lesson).await.unwrap();
