@@ -103,6 +103,7 @@ impl Respond for FakeGitHub {
             }
             ("GET", "/repos/acme/widgets/pulls/7") => ok(json!({
                 "number": 7, "title": "Add widgets", "body": null, "user": null,
+                "state": "open",
                 "head": {"ref": "task/1", "sha": pull.head, "repo": null},
                 "base": {"ref": "main", "sha": HEAD, "repo": null},
                 "draft": false,

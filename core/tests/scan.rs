@@ -137,6 +137,14 @@ impl CodeHost for GitHub {
         Ok(self.pulls.lock().unwrap().clone())
     }
 
+    async fn closed_pull_requests(
+        &self,
+        _token: &SecretString,
+        _repo: &RepoName,
+    ) -> Result<Vec<PullRequest>, CodeHostError> {
+        Ok(Vec::new())
+    }
+
     async fn pull_request(
         &self,
         _token: &SecretString,
@@ -582,6 +590,9 @@ fn pull(number: u64, branch: &str) -> PullRequest {
         base_sha: HEAD.to_owned(),
         draft: false,
         changed_files: Some(0),
+        closed: false,
+        merged_at: None,
+        labels: Vec::new(),
     }
 }
 
