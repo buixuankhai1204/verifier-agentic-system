@@ -103,15 +103,15 @@ sequenceDiagram
         APP->>GH: read the pull request
         alt merged
             APP->>GH: read review comments
-            APP->>APP: match comments of this review id to findings by path and body
-            APP->>ADB: txn: set outcome changed or unchanged where empty, mark the review settled
+            APP->>ADB: txn: read findings, match comments of this review id by path and body, set outcome changed or unchanged where empty, mark the review settled
         else closed unmerged
             APP->>ADB: txn: mark the review settled
         else open
             APP->>ADB: txn: set outcome_checked_at
-        else GitHub read fails
-            APP->>ADB: txn: set outcome_checked_at
-            APP->>APP: keep the error for the scan
+        end
+        opt a GitHub read or a database step for this review fails
+            APP->>ADB: txn: set outcome_checked_at where the database allows
+            APP->>APP: keep the error for the scan, go on
         end
     end
 ```
@@ -146,10 +146,17 @@ sequenceDiagram
     participant ADB as app DB
 
     U->>UI: open Lessons
-    UI->>APP: list lessons and comment results
-    APP->>ADB: txn: read lessons, their records and the last 50 settled comments
+    UI->>APP: list lessons
+    APP->>ADB: txn: read lessons and their records
     alt read succeeds
-        APP-->>UI: lessons with origin, counts and not helping mark, repository results
+        APP-->>UI: lessons with origin, counts and not helping mark
+    else database error
+        APP-->>UI: reason, retry offered
+    end
+    UI->>APP: comment results
+    APP->>ADB: txn: read the last 50 settled comments
+    alt read succeeds
+        APP-->>UI: repository results
     else database error
         APP-->>UI: reason, retry offered
     end
@@ -192,9 +199,9 @@ One migration. `dismissed_findings(id, repository_id, review_id, severity, path,
 | Comment removed or edited after the review left draft | review status | refused, nothing changed | D1.5, D1.10 |
 | Learning pass on corrections fails | error | keys unrecorded, retried | D2.4 |
 | Fix pass or its GitHub read fails | error class | reported, others continue, an attempt counted only when the fix material caused it (unreadable or cut-off output, refusal, token budget, unexpected stop, turn limit, not found or unprocessable), dropped after three. Any other failure, an invalid request included, only sets attempted_at and stops the fix loop for the scan | D3.10–D3.13 |
-| Outcome read fails | error class | no outcome, review goes behind the others, shown with the scan failures | D4.8–D4.9 |
+| Outcome read or database step fails for a review | error class | no outcome, review goes behind the others, shown with the scan failures | D4.7–D4.8 |
 | Model names a lesson that was not sent | range check | finding saved without a lesson | D5.7 |
-| Records cannot be read for the window | database error | reason and retry | D6.5 |
+| Records cannot be read for the window | database error | reason and retry | D6.5, D6.9 |
 
 ## Security
 
@@ -228,8 +235,8 @@ One desktop release. The migration is additive. A rolled-back app opens the data
 | R4 | D3.1–D3.9 | T9, T4 |
 | R5 | D3.4–D3.6 | T4 |
 | R6 | D2.4, D3.10–D3.13 | T1, T3, T4 |
-| R7 | D4.1–D4.9 | T1, T9, T5 |
-| R8 | D5.3–D5.8, D6.6–D6.9 | T6, T7, T8 |
-| R9 | D6.1–D6.4 | T7, T8 |
+| R7 | D4.1–D4.8 | T1, T9, T5 |
+| R8 | D5.3–D5.8, D6.10–D6.13 | T6, T7, T8 |
+| R9 | D6.1–D6.5 | T7, T8 |
 | R10 | D5.1–D5.2, D6.4 | T7, T8 |
-| R11 | D6.1–D6.5 | T7, T8 |
+| R11 | D6.6–D6.9 | T7, T8 |

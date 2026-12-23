@@ -131,7 +131,7 @@ flowchart LR
 
 - **Goal:** After a merge each posted line comment is marked changed or unchanged.
 - **Requirements:** R7
-- **Diagram steps:** D4.1–D4.9
+- **Diagram steps:** D4.1–D4.8
 - **Skill:** testing
 - **Files:** `core/src/usecase/record_outcomes.rs`, `core/src/usecase/mod.rs`, `core/src/usecase/scan.rs`, `core/src/usecase/post_review.rs`, `core/src/platform/port/store.rs`, `core/src/adapter/sqlite/mod.rs`, `core/src/adapter/sqlite/findings.rs`, `core/src/adapter/sqlite/reviews.rs`, `src-tauri/src/commands/scanner.rs`, `core/tests/scan.rs`
 - **Done when:**
@@ -166,7 +166,7 @@ flowchart LR
 
 - **Goal:** The window can ask how each lesson and each repository is doing, and weak lessons lose priority.
 - **Requirements:** R8, R9, R10, R11
-- **Diagram steps:** D5.1–D5.2, D6.1–D6.9
+- **Diagram steps:** D5.1–D5.2, D6.1–D6.13
 - **Skill:** testing
 - **Files:** `core/src/domain/lesson.rs`, `core/src/platform/port/lesson_store.rs`, `core/src/adapter/sqlite/lessons.rs`, `core/src/usecase/lessons.rs`, `core/src/usecase/reviews.rs`, `core/src/usecase/run_review.rs`, `core/src/usecase/learn/tests.rs`, `src-tauri/src/commands/knowledge.rs`, `src-tauri/src/commands/reviews.rs`, `src-tauri/src/commands/response.rs`, `src-tauri/src/commands/mod.rs`, `src-tauri/src/lib.rs`, `core/tests/lessons.rs`, `core/tests/reviews.rs`, `src-tauri/tests/review_commands.rs`, `src-tauri/tests/lesson_commands.rs`
 - **Done when:**
@@ -184,7 +184,7 @@ flowchart LR
 
 - **Goal:** The user sees where a lesson came from, how it has done, and whether reviews lead to changes.
 - **Requirements:** R8, R9, R10, R11
-- **Diagram steps:** D6.1–D6.9
+- **Diagram steps:** D6.1–D6.13
 - **Skill:** testing
 - **Files:** `ui/src/lessons/api.ts`, `ui/src/lessons/LessonRow.tsx`, `ui/src/lessons/LessonsScreen.tsx`, `ui/src/lessons/lessons.css`, `ui/src/lessons/Lessons.test.tsx`, `ui/src/reviews/api.ts`, `ui/src/reviews/Comment.tsx`, `ui/e2e/lessons.spec.ts`, `ui/e2e/reviews-detail.spec.ts`, `ui/e2e/reviews.spec.ts`
 - **Done when:**
@@ -193,7 +193,7 @@ flowchart LR
   - [ ] A comment raised by a lesson shows the lesson's text
   - [ ] A failed outcome read shows in the scan status
 - **Verify:** `npm --prefix ui run build`, `npm --prefix ui run lint`, `npm --prefix ui run format:check`, `npm --prefix ui run typecheck`, `npm --prefix ui run test`, `npm --prefix ui run e2e`
-- **Evidence:** `lessons-origin`, `lessons-record`, `lessons-not-helping`, `lessons-results`, `lessons-results-empty`, `lessons-results-failed`, `review-comment-lesson`, `scan-outcome-failed`
+- **Evidence:** `lessons-origin`, `lessons-record`, `lessons-not-helping`, `lessons-results`, `lessons-results-empty`, `lessons-error`, `lessons-results-failed`, `review-comment-lesson`, `scan-outcome-failed`
 - **Environment:** none
 - **Out of scope:** charts over time
 
@@ -203,3 +203,4 @@ Changes after approval. Splitting a task or adding a fix task is recorded here. 
 requirement or a diagram needs a new approval through `/epic` and `/epic-run`.
 
 - D1 gained the refusal branch for editing a comment on a review that left draft (D1.10), found by the diagram review of T2. No requirement or code changes.
+- D4 now draws the matching inside its transaction and the handling of a failure on one review (D4.7, D4.8). D6 now draws the two calls behind the Lessons screen (D6.1 to D6.13). No requirement or code changes.
