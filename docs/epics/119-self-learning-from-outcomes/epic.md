@@ -2,7 +2,7 @@
 id: 119-self-learning-from-outcomes
 title: Learn from solved problems and past mistakes
 issue: 119
-status: integrating
+status: done
 merge_policy: auto
 services: [pr-reviewer]
 approved_by: buixuankhai1204
