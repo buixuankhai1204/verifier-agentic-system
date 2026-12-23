@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domain::budget::TokenBudget;
+use crate::domain::bug_fix::{MergedFix, fixes_a_bug, merged_recently, next_fixes};
 use crate::domain::lesson::{
     Evidence, EvidenceSource, LESSON_TEXT_BYTES, Lesson, LessonOrigin, LessonStatus, path_glob,
 };
@@ -18,7 +19,8 @@ use crate::domain::review::Review;
 use crate::platform::port::ai_provider::{ToolCall, ToolSpec};
 use crate::platform::port::ai_providers::AiProviders;
 use crate::platform::port::code_host::{
-    Account, CodeHost, CodeHostError, CommentKind, Commit, RepoName, ReviewComment,
+    Account, ChangedFile, CodeHost, CodeHostError, CommentKind, Commit, PullRequest, RepoName,
+    ReviewComment,
 };
 use crate::platform::port::code_reader::{CodeReader, CodeReaderError, CommitId, RemoteRepository};
 use crate::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
@@ -65,6 +67,8 @@ pub enum LearnError {
     Agent(#[from] AgentLoopError),
     #[error("the model sent output the app cannot read: {0}")]
     InvalidOutput(String),
+    #[error("bug fix #{number}: {error}")]
+    Fix { number: u64, error: Box<LearnError> },
     #[error("{}", joined(.0))]
     Passes(Vec<LearnError>),
 }
@@ -237,6 +241,10 @@ impl Learn {
             Ok(inserted) => proposed += inserted,
             Err(error) => failures.push(error),
         }
+        match self.fix_passes(&job, &mut failures).await {
+            Ok(inserted) => proposed += inserted,
+            Err(error) => failures.push(error),
+        }
         if !failures.is_empty() {
             tracing::warn!(
                 repository = %job.repository.id,
@@ -264,6 +272,162 @@ impl Learn {
     ) -> Result<usize, LearnError> {
         let items = self.feedback(job).await?;
         self.propose(job, prompts::FEEDBACK, items, mark).await
+    }
+
+    async fn fix_passes(
+        &self,
+        job: &Job,
+        failures: &mut Vec<LearnError>,
+    ) -> Result<usize, LearnError> {
+        let repo = job.repo();
+        let closed = with_backoff(|| self.host.closed_pull_requests(&job.token, &repo)).await?;
+        let fixes: Vec<(MergedFix, PullRequest)> = closed
+            .into_iter()
+            .filter_map(|pull| {
+                let merged_at = pull.merged_at?;
+                (merged_recently(merged_at, job.now) && fixes_a_bug(&pull.title, &pull.labels))
+                    .then_some((
+                        MergedFix {
+                            number: pull.number,
+                            merged_at,
+                        },
+                        pull,
+                    ))
+            })
+            .collect();
+        if fixes.is_empty() {
+            return Ok(0);
+        }
+        let (chosen, mut known) = self.unread_fixes(job.repository.id, &fixes).await?;
+        let mut writers = self.writers(job);
+        let mut proposed = 0;
+        let mut read = 0;
+        for number in chosen {
+            let Some((_, pull)) = fixes.iter().find(|(fix, _)| fix.number == number) else {
+                continue;
+            };
+            match self.fix_pass(job, pull, &known, &mut writers).await {
+                Ok(inserted) => {
+                    read += 1;
+                    proposed += inserted.len();
+                    known.splice(0..0, inserted.into_iter().map(|lesson| lesson.text));
+                }
+                Err(error) => {
+                    let counted = caused_by_the_fix(&error);
+                    failures.push(LearnError::Fix {
+                        number,
+                        error: Box::new(error),
+                    });
+                    let mut tx = self.transactor.begin().await?;
+                    self.lessons
+                        .record_fix_attempt(
+                            &mut *tx,
+                            job.repository.id,
+                            number,
+                            u32::from(counted),
+                            job.now,
+                        )
+                        .await?;
+                    tx.commit().await?;
+                    if !counted {
+                        break;
+                    }
+                }
+            }
+        }
+        tracing::info!(repository = %job.repository.id, read, "bug fixes read");
+        Ok(proposed)
+    }
+
+    async fn unread_fixes(
+        &self,
+        repository_id: Uuid,
+        fixes: &[(MergedFix, PullRequest)],
+    ) -> Result<(Vec<u64>, Vec<String>), StoreError> {
+        let keys: Vec<String> = fixes.iter().map(|(fix, _)| fix_key(fix.number)).collect();
+        let numbers: Vec<u64> = fixes.iter().map(|(fix, _)| fix.number).collect();
+        let mut tx = self.transactor.begin().await?;
+        let seen = self
+            .lessons
+            .learned_feedback(&mut *tx, repository_id, &keys)
+            .await?;
+        let attempts = self
+            .lessons
+            .fix_attempts(&mut *tx, repository_id, &numbers)
+            .await?;
+        let known = self.known(&mut *tx, repository_id).await?;
+        tx.commit().await?;
+        let unread: Vec<MergedFix> = fixes
+            .iter()
+            .map(|(fix, _)| *fix)
+            .filter(|fix| !seen.contains(&fix_key(fix.number)))
+            .collect();
+        Ok((next_fixes(&unread, &attempts), known))
+    }
+
+    async fn fix_pass(
+        &self,
+        job: &Job,
+        pull: &PullRequest,
+        known: &[String],
+        writers: &mut Writers<'_>,
+    ) -> Result<Vec<Lesson>, LearnError> {
+        let items = [self.fix(job, pull, writers).await?];
+        let proposals = self
+            .ask(job, prompts::FIX, &items, known)
+            .await?
+            .into_iter()
+            .map(|proposal| Proposal {
+                evidence: vec![1],
+                ..proposal
+            })
+            .collect();
+        Ok(self.record(job, &items, proposals, None, 1).await?)
+    }
+
+    async fn fix(
+        &self,
+        job: &Job,
+        pull: &PullRequest,
+        writers: &mut Writers<'_>,
+    ) -> Result<Item, LearnError> {
+        let (host, token, repo, number) = (&self.host, &job.token, job.repo(), pull.number);
+        let files = with_backoff(|| host.changed_files(token, &repo, number)).await?;
+        let commits = with_backoff(|| host.commits(token, &repo, number)).await?;
+        let inline = with_backoff(|| host.review_comments(token, &repo, number)).await?;
+        let thread = with_backoff(|| host.issue_comments(token, &repo, number)).await?;
+
+        let trusted = writers.may_quote(false, pull.author.as_ref()).await?;
+        let mut comments = Vec::new();
+        let said = inline
+            .iter()
+            .map(|comment| (comment.author.as_ref(), Some(&comment.path), &comment.body))
+            .chain(
+                thread
+                    .iter()
+                    .map(|comment| (comment.author.as_ref(), None, &comment.body)),
+            );
+        for (author, path, body) in said {
+            if writers.may_quote(false, author).await? {
+                comments.push(json!({ "path": path, "text": clip(body, BODY_BYTES) }));
+            }
+        }
+        let mut messages = Vec::new();
+        for commit in commits.iter().filter(|_| trusted) {
+            if writers.may_quote(false, commit.author.as_ref()).await? {
+                messages.push(json!(clip(&commit.message, BODY_BYTES)));
+            }
+        }
+        Ok(fixed(pull, trusted, comments, messages, &files))
+    }
+
+    fn writers<'a>(&'a self, job: &'a Job) -> Writers<'a> {
+        Writers {
+            host: self.host.as_ref(),
+            token: &job.token,
+            repo: job.repo(),
+            known: HashMap::new(),
+        }
     }
 
     async fn load(&self, repository_id: Uuid, now: DateTime<Utc>) -> Result<Job, LearnError> {
@@ -363,12 +527,7 @@ impl Learn {
 
     async fn feedback(&self, job: &Job) -> Result<Vec<Item>, LearnError> {
         let posted = self.posted(job.repository.id).await?;
-        let mut writers = Writers {
-            host: self.host.as_ref(),
-            token: &job.token,
-            repo: job.repo(),
-            known: HashMap::new(),
-        };
+        let mut writers = self.writers(job);
         let mut items = Vec::new();
         for pull in &posted.pulls {
             items.extend(self.on_pull(job, &posted, pull, &mut writers).await?);
@@ -572,8 +731,25 @@ impl Learn {
         let proposals = if items.is_empty() {
             Vec::new()
         } else {
-            self.ask(job, task, &items).await?
+            let mut tx = self.transactor.begin().await?;
+            let known = self.known(&mut *tx, job.repository.id).await?;
+            tx.commit().await?;
+            self.ask(job, task, &items, &known).await?
         };
+        Ok(self
+            .record(job, &items, proposals, mark, usize::MAX)
+            .await?
+            .len())
+    }
+
+    async fn record(
+        &self,
+        job: &Job,
+        items: &[Item],
+        proposals: Vec<Proposal>,
+        mark: Option<DateTime<Utc>>,
+        most: usize,
+    ) -> Result<Vec<Lesson>, StoreError> {
         let repository_id = job.repository.id;
         let mut tx = self.transactor.begin().await?;
         let mut fresh = HashSet::new();
@@ -595,8 +771,11 @@ impl Learn {
                 .map(|text| normalised(text))
                 .collect()
         };
-        let mut origins = Vec::new();
+        let mut inserted = Vec::new();
         for proposal in proposals {
+            if inserted.len() == most {
+                break;
+            }
             let Ok(path) = path_glob(proposal.path.as_deref()) else {
                 continue;
             };
@@ -626,7 +805,7 @@ impl Learn {
                 created_at: job.now,
             };
             self.lessons.insert_lesson(&mut *tx, &lesson).await?;
-            origins.push(lesson.origin);
+            inserted.push(lesson);
         }
         if let Some(mark) = mark {
             self.lessons
@@ -634,8 +813,8 @@ impl Learn {
                 .await?;
         }
         tx.commit().await?;
-        log_proposed(repository_id, &origins);
-        Ok(origins.len())
+        log_proposed(repository_id, &inserted);
+        Ok(inserted)
     }
 
     async fn known(&self, tx: &mut Tx, repository_id: Uuid) -> Result<Vec<String>, StoreError> {
@@ -664,10 +843,8 @@ impl Learn {
         job: &Job,
         task: &str,
         items: &[Item],
+        known: &[String],
     ) -> Result<Vec<Proposal>, LearnError> {
-        let mut tx = self.transactor.begin().await?;
-        let known = self.known(&mut *tx, job.repository.id).await?;
-        tx.commit().await?;
         let listed: Vec<Value> = items
             .iter()
             .enumerate()
@@ -787,6 +964,123 @@ fn corrected(correction: Correction) -> Item {
     }
 }
 
+fn fix_key(number: u64) -> String {
+    format!("fix:{number}")
+}
+
+fn fixed(
+    pull: &PullRequest,
+    trusted: bool,
+    comments: Vec<Value>,
+    messages: Vec<Value>,
+    files: &[ChangedFile],
+) -> Item {
+    let reference = format!("pull/{}", pull.number);
+    let mut material = json!({ "source": reference, "pull": pull.number });
+    if trusted {
+        material["title"] = json!(clip(&pull.title, BODY_BYTES));
+        material["description"] = json!(clip(&pull.body, BODY_BYTES));
+    }
+    let mut words = (MATERIAL_BYTES / 2).saturating_sub(material.to_string().len());
+    let comments = fitting(comments.into_iter(), &mut words);
+    let messages = fitting(messages.into_iter(), &mut words);
+    material["comments"] = json!(comments);
+    material["commits"] = json!(messages);
+    let room = MATERIAL_BYTES.saturating_sub(material.to_string().len());
+    let (diff, left_out) = diff_within(files, room);
+    material["files"] = json!(diff);
+    if left_out > 0 {
+        material["files_left_out"] = json!(left_out);
+    }
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let (author, excerpt) = match &pull.author {
+        Some(author) if trusted => (Some(author.login.clone()), pull.title.clone()),
+        _ => (None, paths.join(", ")),
+    };
+    Item {
+        key: fix_key(pull.number),
+        origin: LessonOrigin::Fix,
+        evidence: Evidence {
+            source: EvidenceSource::Commit,
+            reference,
+            author,
+            excerpt: clip(&excerpt, EXCERPT_BYTES),
+        },
+        material,
+    }
+}
+
+fn diff_within(files: &[ChangedFile], mut room: usize) -> (Vec<Value>, usize) {
+    let mut listed = Vec::new();
+    for file in files {
+        let entry = json!({
+            "path": file.path,
+            "status": file.status,
+            "patch": null,
+            "cut": file.patch.is_some(),
+        });
+        if let Some(left) = room.checked_sub(entry.to_string().len()) {
+            room = left;
+            listed.push((entry, file.patch.as_deref()));
+        }
+    }
+    let mut smallest_first: Vec<_> = listed
+        .iter_mut()
+        .filter_map(|(entry, patch)| patch.map(|patch| (entry, patch)))
+        .collect();
+    smallest_first.sort_by_key(|(_, patch)| patch.len());
+    for (entry, patch) in smallest_first {
+        let Some(part) = clipped_to_fit(patch, room) else {
+            continue;
+        };
+        room -= json!(part).to_string().len();
+        entry["cut"] = json!(part.len() < patch.len());
+        entry["patch"] = json!(part);
+    }
+    let left_out = files.len() - listed.len();
+    (
+        listed.into_iter().map(|(entry, _)| entry).collect(),
+        left_out,
+    )
+}
+
+fn clipped_to_fit(patch: &str, room: usize) -> Option<String> {
+    let mut bytes = patch.len().min(FILE_BYTES);
+    while bytes > 0 {
+        let part = clip(patch, bytes);
+        let size = json!(part).to_string().len();
+        if size <= room {
+            return Some(part);
+        }
+        bytes = bytes * room / size;
+    }
+    None
+}
+
+fn fitting(values: impl Iterator<Item = Value>, room: &mut usize) -> Vec<Value> {
+    values
+        .filter(|value| {
+            let left = room.checked_sub(value.to_string().len());
+            *room = left.unwrap_or(*room);
+            left.is_some()
+        })
+        .collect()
+}
+
+fn caused_by_the_fix(error: &LearnError) -> bool {
+    match error {
+        LearnError::InvalidOutput(_) => true,
+        LearnError::ProviderFailed { error, .. } | LearnError::Agent(error) => {
+            !matches!(error, AgentLoopError::Provider(_))
+        }
+        LearnError::Host(error) => matches!(
+            error,
+            CodeHostError::NotFound(_) | CodeHostError::Unprocessable(_)
+        ),
+        _ => false,
+    }
+}
+
 fn origin_of(mut cited: impl Iterator<Item = LessonOrigin>) -> Option<LessonOrigin> {
     let first = cited.next()?;
     Some(
@@ -796,11 +1090,11 @@ fn origin_of(mut cited: impl Iterator<Item = LessonOrigin>) -> Option<LessonOrig
     )
 }
 
-fn log_proposed(repository_id: Uuid, origins: &[Option<LessonOrigin>]) {
+fn log_proposed(repository_id: Uuid, lessons: &[Lesson]) {
     let of = |wanted| {
-        origins
+        lessons
             .iter()
-            .filter(|origin| **origin == Some(wanted))
+            .filter(|lesson| lesson.origin == Some(wanted))
             .count()
     };
     tracing::info!(
@@ -808,6 +1102,7 @@ fn log_proposed(repository_id: Uuid, origins: &[Option<LessonOrigin>]) {
         document = of(LessonOrigin::Document),
         feedback = of(LessonOrigin::Feedback),
         correction = of(LessonOrigin::Correction),
+        fix = of(LessonOrigin::Fix),
         "lessons proposed"
     );
 }
