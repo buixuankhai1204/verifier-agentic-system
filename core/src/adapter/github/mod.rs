@@ -267,6 +267,21 @@ impl CodeHost for GitHub {
         self.all::<wire::Pull, _>(token, url).await
     }
 
+    async fn closed_pull_requests(
+        &self,
+        token: &SecretString,
+        repo: &RepoName,
+    ) -> Result<Vec<PullRequest>, CodeHostError> {
+        let mut url = self.repo_url(repo, &["pulls"])?;
+        url.query_pairs_mut()
+            .append_pair("state", "closed")
+            .append_pair("sort", "updated")
+            .append_pair("direction", "desc")
+            .append_pair("per_page", PAGE_SIZE);
+        let pulls: Vec<wire::Pull> = self.get(token, url).await?;
+        Ok(pulls.into_iter().map(PullRequest::from).collect())
+    }
+
     async fn pull_request(
         &self,
         token: &SecretString,

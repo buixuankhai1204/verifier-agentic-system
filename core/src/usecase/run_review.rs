@@ -989,6 +989,9 @@ mod tests {
             base_sha: BASE.to_owned(),
             draft: false,
             changed_files: Some(3),
+            closed: false,
+            merged_at: None,
+            labels: Vec::new(),
         }
     }
 

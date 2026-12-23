@@ -35,6 +35,9 @@ pub struct PullRequest {
     pub base_sha: String,
     pub draft: bool,
     pub changed_files: Option<u64>,
+    pub closed: bool,
+    pub merged_at: Option<DateTime<Utc>>,
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +163,12 @@ pub trait CodeHost: Send + Sync {
     ) -> Result<String, CodeHostError>;
 
     async fn open_pull_requests(
+        &self,
+        token: &SecretString,
+        repo: &RepoName,
+    ) -> Result<Vec<PullRequest>, CodeHostError>;
+
+    async fn closed_pull_requests(
         &self,
         token: &SecretString,
         repo: &RepoName,

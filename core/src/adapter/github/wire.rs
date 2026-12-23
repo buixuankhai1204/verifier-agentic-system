@@ -35,6 +35,11 @@ struct Branch {
 }
 
 #[derive(Deserialize)]
+struct Label {
+    name: String,
+}
+
+#[derive(Deserialize)]
 pub struct Pull {
     number: u64,
     title: String,
@@ -45,6 +50,10 @@ pub struct Pull {
     #[serde(default)]
     draft: bool,
     changed_files: Option<u64>,
+    state: String,
+    merged_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    labels: Vec<Label>,
 }
 
 impl From<Pull> for PullRequest {
@@ -65,6 +74,9 @@ impl From<Pull> for PullRequest {
             base_sha: pull.base.sha,
             draft: pull.draft,
             changed_files: pull.changed_files,
+            closed: pull.state == "closed",
+            merged_at: pull.merged_at,
+            labels: pull.labels.into_iter().map(|label| label.name).collect(),
         }
     }
 }

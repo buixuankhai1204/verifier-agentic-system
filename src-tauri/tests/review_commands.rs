@@ -223,6 +223,7 @@ async fn github() -> MockServer {
             "/repos/acme/web/pulls/7",
             json!({
                 "number": 7, "title": "Add widgets", "body": null, "user": null,
+                "state": "open",
                 "head": {"ref": "task/1", "sha": HEAD, "repo": null},
                 "base": {"ref": "main", "sha": HEAD, "repo": null},
                 "draft": false,
