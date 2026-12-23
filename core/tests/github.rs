@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::DateTime;
 use pr_reviewer_core::adapter::github::GitHub;
 use pr_reviewer_core::platform::port::code_host::{
     CodeHost, CodeHostError, CommentKind, DiffSide, NewComment, NewReview, RepoName, TokenCheck,
@@ -69,8 +70,19 @@ fn pull(number: u64, head_repo: Value) -> Value {
         "user": {"id": 7, "login": "dev"},
         "head": {"ref": "task/1", "sha": HEAD, "repo": head_repo},
         "base": {"ref": "main", "sha": "base", "repo": {"id": 1}},
-        "draft": false
+        "draft": false,
+        "state": "open",
+        "merged_at": null,
+        "labels": []
     })
+}
+
+fn closed_pull(number: u64, merged_at: Value, labels: Value) -> Value {
+    let mut body = pull(number, json!({"id": 1}));
+    body["state"] = json!("closed");
+    body["merged_at"] = merged_at;
+    body["labels"] = labels;
+    body
 }
 
 fn comment(id: u64) -> Value {
@@ -147,6 +159,94 @@ async fn a_pull_request_whose_fork_was_deleted_is_not_in_the_repository() {
 
     assert!(!found.head_in_repository);
     assert_eq!(found.head_sha, HEAD);
+}
+
+#[tokio::test]
+async fn one_page_of_closed_pull_requests_is_listed_most_recently_updated_first() {
+    let (server, github) = stub().await;
+    let at = "/repos/acme/widgets/pulls";
+    let next = format!("<{}{at}?per_page=100&page=2>; rel=\"next\"", server.uri());
+    Mock::given(method("GET"))
+        .and(path(at))
+        .and(query_param("state", "closed"))
+        .and(query_param("sort", "updated"))
+        .and(query_param("direction", "desc"))
+        .and(query_param("per_page", "100"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(
+            ok(json!([
+                closed_pull(
+                    2,
+                    json!(WHEN),
+                    json!([{"name": "bug"}, {"name": "type/bug"}])
+                ),
+                closed_pull(1, Value::Null, json!([]))
+            ]))
+            .insert_header("link", next.as_str()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let pulls = github
+        .closed_pull_requests(&token(), &repo())
+        .await
+        .unwrap();
+
+    let seen: Vec<_> = pulls
+        .iter()
+        .map(|p| (p.number, p.closed, p.merged_at, p.labels.clone()))
+        .collect();
+    let merged = DateTime::parse_from_rfc3339(WHEN).unwrap().to_utc();
+    assert_eq!(
+        seen,
+        [
+            (
+                2,
+                true,
+                Some(merged),
+                vec!["bug".to_owned(), "type/bug".to_owned()]
+            ),
+            (1, true, None, Vec::new())
+        ]
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_single_pull_request_reports_whether_it_is_open_merged_or_closed_unmerged() {
+    let (server, github) = stub().await;
+    let replies = [
+        (5, pull(5, json!({"id": 1}))),
+        (6, closed_pull(6, json!(WHEN), json!([{"name": "bug"}]))),
+        (7, closed_pull(7, Value::Null, json!([]))),
+    ];
+    for (number, body) in replies {
+        respond(
+            &server,
+            &format!("/repos/acme/widgets/pulls/{number}"),
+            ok(body),
+        )
+        .await;
+    }
+
+    let mut seen = Vec::new();
+    for number in [5, 6, 7] {
+        let found = github
+            .pull_request(&token(), &repo(), number)
+            .await
+            .unwrap();
+        seen.push((found.closed, found.merged_at.is_some(), found.labels));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            (false, false, Vec::new()),
+            (true, true, vec!["bug".to_owned()]),
+            (true, false, Vec::new())
+        ]
+    );
 }
 
 #[tokio::test]

@@ -214,6 +214,7 @@ async fn the_started_scanner_queues_an_open_pull_request_and_runs_it() {
         .and(path("/repos/acme/web/pulls"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
             "number": 7, "title": "Add widgets", "body": null, "user": null,
+            "state": "open",
             "head": {"ref": "task/1", "sha": HEAD, "repo": {"id": 1}},
             "base": {"ref": "main", "sha": HEAD, "repo": {"id": 1}},
             "draft": false,
@@ -284,6 +285,7 @@ fn open_pull_mock() -> Mock {
         .and(path("/repos/acme/web/pulls"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
             "number": 7, "title": "Add widgets", "body": null, "user": null,
+            "state": "open",
             "head": {"ref": "task/1", "sha": HEAD, "repo": {"id": 1}},
             "base": {"ref": "main", "sha": HEAD, "repo": {"id": 1}},
             "draft": false,

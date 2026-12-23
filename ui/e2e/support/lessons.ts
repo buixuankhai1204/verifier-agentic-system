@@ -29,6 +29,15 @@ export const lesson = (status: 'proposed' | 'accepted' | 'retired') => ({
     },
   ],
   createdAt: '2026-12-01T09:00:00Z',
+  origin: 'feedback',
+  record: { raised: 0, changed: 0, unchanged: 0, removed: 0 },
+  notHelping: false,
+});
+
+export const commentResults = (changed = 0, unchanged = 0, removed = 0) => ({
+  changed,
+  unchanged,
+  removed,
 });
 
 export const lessonPage = (...items: unknown[]) => ({

@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::anchoring::clean_text;
@@ -7,6 +9,7 @@ use crate::domain::finding::{Finding, Verdict};
 use crate::domain::pagination::{MAX_PER_PAGE, Page, PageRequest};
 use crate::domain::review::{NotADraft, Review, ReviewStatus};
 use crate::domain::review_step::StepPage;
+use crate::platform::port::lesson_store::LessonStore;
 use crate::platform::port::step_log::StepLog;
 use crate::platform::port::store::{Store, StoreError, Transactor, Tx};
 use crate::usecase::run_review::summary_of;
@@ -90,9 +93,40 @@ impl ListReviews {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedFinding {
+    pub finding: Finding,
+    pub lesson: Option<String>,
+}
+
+async fn with_lessons(
+    lessons: &dyn LessonStore,
+    tx: &mut Tx,
+    findings: Vec<Finding>,
+) -> Result<Vec<ListedFinding>, StoreError> {
+    let mut texts: HashMap<Uuid, Option<String>> = HashMap::new();
+    let mut listed = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let lesson = match finding.lesson_id {
+            Some(id) => match texts.get(&id) {
+                Some(text) => text.clone(),
+                None => {
+                    let text = lessons.lesson(tx, id).await?.map(|lesson| lesson.text);
+                    texts.insert(id, text.clone());
+                    text
+                }
+            },
+            None => None,
+        };
+        listed.push(ListedFinding { finding, lesson });
+    }
+    Ok(listed)
+}
+
 pub struct ListFindings {
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
+    pub lessons: Arc<dyn LessonStore>,
 }
 
 impl ListFindings {
@@ -100,13 +134,18 @@ impl ListFindings {
         &self,
         review_id: Uuid,
         page: PageRequest,
-    ) -> Result<Page<Finding>, ReviewsError> {
+    ) -> Result<Page<ListedFinding>, ReviewsError> {
         let mut tx = self.transactor.begin().await?;
         self.store
             .review(&mut *tx, review_id)
             .await?
             .ok_or(ReviewsError::UnknownReview)?;
-        Ok(self.store.findings(&mut *tx, review_id, page).await?)
+        let found = self.store.findings(&mut *tx, review_id, page).await?;
+        Ok(Page {
+            items: with_lessons(self.lessons.as_ref(), &mut *tx, found.items).await?,
+            total: found.total,
+            request: found.request,
+        })
     }
 }
 
@@ -130,10 +169,11 @@ impl ListReviewSteps {
 pub struct EditComment {
     pub transactor: Arc<dyn Transactor>,
     pub store: Arc<dyn Store>,
+    pub lessons: Arc<dyn LessonStore>,
 }
 
 impl EditComment {
-    pub async fn run(&self, finding_id: Uuid, body: &str) -> Result<Finding, ReviewsError> {
+    pub async fn run(&self, finding_id: Uuid, body: &str) -> Result<ListedFinding, ReviewsError> {
         let body = clean_text(body);
         if body.trim().is_empty() {
             return Err(ReviewsError::EmptyComment);
@@ -147,8 +187,10 @@ impl EditComment {
             .update_finding_body(&mut *tx, finding_id, &findings[at].body)
             .await?;
         self.store.update_review(&mut *tx, &review).await?;
+        let edited = vec![findings.swap_remove(at)];
+        let mut listed = with_lessons(self.lessons.as_ref(), &mut *tx, edited).await?;
         tx.commit().await?;
-        Ok(findings.swap_remove(at))
+        Ok(listed.remove(0))
     }
 }
 
@@ -164,7 +206,9 @@ impl RemoveComment {
             comment(self.store.as_ref(), &mut *tx, finding_id).await?;
         findings.remove(at);
         review.revise(summary_of(&findings))?;
-        self.store.delete_finding(&mut *tx, finding_id).await?;
+        self.store
+            .dismiss_finding(&mut *tx, finding_id, Utc::now())
+            .await?;
         self.store.update_review(&mut *tx, &review).await?;
         tx.commit().await?;
         Ok(())

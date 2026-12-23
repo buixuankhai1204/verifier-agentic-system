@@ -11,7 +11,7 @@ use crate::domain::anchoring::{
 use crate::domain::budget::{TokenBudget, Usage};
 use crate::domain::complexity::{Complexity, FileChange};
 use crate::domain::finding::{Finding, Location, Placement, TrailRole, TrailStep, Verdict};
-use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons};
+use crate::domain::lesson::{ChosenLessons, LessonStatus, choose_lessons, numbered_lesson};
 use crate::domain::pagination::{MAX_PER_PAGE, PageRequest};
 use crate::domain::provider::ProviderKind;
 use crate::domain::repository::{Repository, Settings};
@@ -110,6 +110,7 @@ struct Examined {
     context: ReviewContext,
     outcome: PassOutcome,
     lessons_left_out: usize,
+    lessons_sent: Vec<Uuid>,
 }
 
 pub struct RunReview {
@@ -310,6 +311,7 @@ impl RunReview {
             context: request.context,
             outcome,
             lessons_left_out: lessons.left_out,
+            lessons_sent: lessons.ids,
         })
     }
 
@@ -388,8 +390,9 @@ impl RunReview {
                 break;
             }
         }
+        let records = self.lessons.lesson_records(&mut *tx, repository_id).await?;
         tx.commit().await?;
-        Ok(choose_lessons(&accepted, changed_paths))
+        Ok(choose_lessons(&accepted, &records, changed_paths))
     }
 
     async fn record(
@@ -415,7 +418,7 @@ impl RunReview {
         let findings = match examined {
             Ok(examined) => {
                 let coverage = coverage(&examined, report);
-                let findings = findings(review_id, examined.outcome);
+                let findings = findings(review_id, examined.outcome, &examined.lessons_sent);
                 review.complete(DraftContent {
                     summary: summary_of(&findings),
                     coverage,
@@ -494,7 +497,7 @@ fn coverage(examined: &Examined, report: &RunReport) -> Coverage {
     }
 }
 
-fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
+fn findings(review_id: Uuid, outcome: PassOutcome, lessons_sent: &[Uuid]) -> Vec<Finding> {
     let confirmed = outcome.findings.into_iter().map(|placed: PlacedFinding| {
         (
             placed.severity,
@@ -504,6 +507,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
             Some(placed.scenario),
             placed.body,
             placed.trail,
+            placed.lesson,
         )
     });
     let rejected = outcome
@@ -526,12 +530,13 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 candidate.scenario,
                 candidate.body,
                 trail,
+                candidate.lesson,
             )
         });
     confirmed
         .chain(rejected)
         .map(
-            |(severity, verdict, location, placement, scenario, body, trail)| Finding {
+            |(severity, verdict, location, placement, scenario, body, trail, lesson)| Finding {
                 id: Uuid::now_v7(),
                 review_id,
                 severity,
@@ -541,6 +546,7 @@ fn findings(review_id: Uuid, outcome: PassOutcome) -> Vec<Finding> {
                 scenario,
                 body,
                 trail,
+                lesson_id: numbered_lesson(lessons_sent, lesson),
             },
         )
         .collect()
@@ -592,7 +598,7 @@ mod tests {
     use super::*;
     use crate::domain::complexity::Complexity;
     use crate::domain::finding::{DiffSide, Severity};
-    use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, PROMPT_LESSON_BYTES};
+    use crate::domain::lesson::{LESSON_TEXT_BYTES, Lesson, LessonRecord, PROMPT_LESSON_BYTES};
     use crate::domain::pagination::Page;
     use crate::domain::review::NewReview;
     use crate::domain::review_step::{NewStep, StepInsert};
@@ -724,13 +730,15 @@ mod tests {
     }
 
     fn candidates() -> Value {
-        let candidate = |body: &str| {
+        let candidate = |body: &str, lesson: u32| {
             json!({
                 "severity": "blocker", "location": place("src/a.rs", 1), "caused_by": null,
-                "scenario": "an empty list", "body": body,
+                "scenario": "an empty list", "body": body, "lesson": lesson,
             })
         };
-        json!({ "candidates": [candidate("panics"), candidate("is slow"), candidate("elsewhere")] })
+        json!({ "candidates": [
+            candidate("panics", 1), candidate("is slow", 1), candidate("elsewhere", 7),
+        ] })
     }
 
     fn verdicts() -> Value {
@@ -884,6 +892,7 @@ mod tests {
         fetch_fault: Fault<CodeReaderError>,
         lessons: Vec<(LessonStatus, String)>,
         lessons_unreadable: bool,
+        not_helping: Vec<u128>,
         smart_routing: bool,
         model_low: &'static str,
         model_high: &'static str,
@@ -910,6 +919,7 @@ mod tests {
                 fetch_fault: None,
                 lessons: Vec::new(),
                 lessons_unreadable: false,
+                not_helping: Vec::new(),
                 smart_routing: false,
                 model_low: "",
                 model_high: "",
@@ -989,6 +999,9 @@ mod tests {
             base_sha: BASE.to_owned(),
             draft: false,
             changed_files: Some(3),
+            closed: false,
+            merged_at: None,
+            labels: Vec::new(),
         }
     }
 
@@ -1187,14 +1200,16 @@ mod tests {
                 }
                 let items: Vec<Lesson> = known
                     .iter()
-                    .filter(|(found, _)| status.is_none_or(|wanted| wanted == *found))
-                    .map(|(status, text)| Lesson {
-                        id: Uuid::now_v7(),
+                    .zip(1..)
+                    .filter(|((found, _), _)| status.is_none_or(|wanted| wanted == *found))
+                    .map(|((status, text), number)| Lesson {
+                        id: Uuid::from_u128(number),
                         repository_id,
                         status: *status,
                         text: text.clone(),
                         path: None,
                         evidence: Vec::new(),
+                        origin: None,
                         created_at: Utc::now(),
                     })
                     .collect();
@@ -1204,6 +1219,19 @@ mod tests {
                     request,
                 })
             });
+        let not_helping = world.not_helping.clone();
+        let during = open.clone();
+        lessons.expect_lesson_records().returning(move |_, _| {
+            assert_eq!(during.0.load(Ordering::SeqCst), 1, "one transaction");
+            let record = LessonRecord {
+                removed: 3,
+                ..LessonRecord::default()
+            };
+            Ok(not_helping
+                .iter()
+                .map(|number| (Uuid::from_u128(*number), record))
+                .collect())
+        });
         let systems = Arc::new(Mutex::new(Vec::new()));
         let served = Arc::new(Mutex::new(Vec::new()));
         let requested = Arc::new(Mutex::new(Vec::new()));
@@ -1342,6 +1370,49 @@ mod tests {
             assert!(system.contains("totals are in cents"));
             assert!(!system.contains("still proposed") && !system.contains("long retired"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_lesson_that_is_not_helping_reaches_the_prompt_after_the_others() {
+        let ran = run(World {
+            lessons: vec![
+                (LessonStatus::Accepted, "weak advice".to_owned()),
+                (LessonStatus::Accepted, "totals are in cents".to_owned()),
+            ],
+            not_helping: vec![1],
+            ..World::default()
+        })
+        .await;
+
+        assert!(!ran.systems.is_empty());
+        for system in &ran.systems {
+            assert!(
+                system.find("totals are in cents").unwrap() < system.find("weak advice").unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finding_stores_the_lesson_its_number_names_and_an_unsent_number_stores_none() {
+        let ran = run(World {
+            lessons: vec![
+                (LessonStatus::Proposed, "still proposed".to_owned()),
+                (LessonStatus::Accepted, "totals are in cents".to_owned()),
+            ],
+            ..World::default()
+        })
+        .await;
+
+        let stored = |start: &str| {
+            ran.findings
+                .iter()
+                .find(|finding| finding.body.starts_with(start))
+                .unwrap()
+                .lesson_id
+        };
+        assert_eq!(stored("This panics."), Some(Uuid::from_u128(2)));
+        assert_eq!(stored("is slow"), Some(Uuid::from_u128(2)));
+        assert_eq!(stored("This loses the total."), None);
     }
 
     #[tokio::test]
@@ -1585,6 +1656,7 @@ mod tests {
             scenario: None,
             body: clean_text(body),
             trail: Vec::new(),
+            lesson_id: None,
         };
 
         let summary = summary_of(&[

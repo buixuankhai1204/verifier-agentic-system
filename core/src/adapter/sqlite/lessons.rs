@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -8,18 +8,24 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::{SqliteStore, connection, integer, reviews};
-use crate::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
+use crate::domain::bug_fix::FixAttempt;
+use crate::domain::lesson::{
+    CommentResults, Evidence, EvidenceSource, Lesson, LessonOrigin, LessonRecord, LessonStatus,
+};
 use crate::domain::pagination::{Page, PageRequest};
 use crate::domain::review::Review;
-use crate::platform::port::lesson_store::LessonStore;
+use crate::platform::port::lesson_store::{Correction, CorrectionKind, LessonStore};
 use crate::platform::port::store::{StoreError, Tx};
+
+const SETTLED_COMMENTS: u32 = 50;
 
 #[async_trait]
 impl LessonStore for SqliteStore {
     async fn insert_lesson(&self, tx: &mut Tx, lesson: &Lesson) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO lessons (id, repository_id, status, text, path, evidence, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO lessons \
+             (id, repository_id, status, text, path, evidence, origin, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(lesson.id)
         .bind(lesson.repository_id)
@@ -27,6 +33,7 @@ impl LessonStore for SqliteStore {
         .bind(lesson.text.as_str())
         .bind(lesson.path.as_deref())
         .bind(encode(&lesson.evidence)?)
+        .bind(lesson.origin.map(origin_name))
         .bind(lesson.created_at)
         .execute(connection(tx)?)
         .await?;
@@ -99,6 +106,68 @@ impl LessonStore for SqliteStore {
         })
     }
 
+    async fn lesson_records(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+    ) -> Result<HashMap<Uuid, LessonRecord>, StoreError> {
+        sqlx::query(
+            "SELECT lesson_id, COUNT(*) AS raised, \
+             COUNT(*) FILTER (WHERE outcome = 'changed') AS changed, \
+             COUNT(*) FILTER (WHERE outcome = 'unchanged') AS unchanged, \
+             SUM(removed) AS removed FROM ( \
+             SELECT findings.lesson_id, findings.outcome, 0 AS removed FROM findings \
+             JOIN reviews ON reviews.id = findings.review_id \
+             WHERE reviews.repository_id = ?1 AND reviews.status = 'posted' \
+             AND findings.verdict = 'confirmed' \
+             UNION ALL \
+             SELECT lesson_id, NULL, 1 FROM dismissed_findings WHERE repository_id = ?1) \
+             WHERE lesson_id IS NOT NULL GROUP BY lesson_id",
+        )
+        .bind(repository_id)
+        .fetch_all(connection(tx)?)
+        .await?
+        .iter()
+        .map(|row| {
+            let record = LessonRecord {
+                raised: count(row, "raised")?,
+                changed: count(row, "changed")?,
+                unchanged: count(row, "unchanged")?,
+                removed: count(row, "removed")?,
+            };
+            Ok((row.try_get("lesson_id")?, record))
+        })
+        .collect()
+    }
+
+    async fn comment_results(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+    ) -> Result<CommentResults, StoreError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) FILTER (WHERE result = 'changed') AS changed, \
+             COUNT(*) FILTER (WHERE result = 'unchanged') AS unchanged, \
+             COUNT(*) FILTER (WHERE result = 'removed') AS removed FROM ( \
+             SELECT findings.outcome AS result, findings.outcome_at AS settled_at, findings.id \
+             FROM findings JOIN reviews ON reviews.id = findings.review_id \
+             WHERE reviews.repository_id = ?1 AND findings.outcome IS NOT NULL \
+             UNION ALL \
+             SELECT 'removed', dismissed_at, id FROM dismissed_findings \
+             WHERE repository_id = ?1 \
+             ORDER BY settled_at DESC, id DESC LIMIT ?2)",
+        )
+        .bind(repository_id)
+        .bind(SETTLED_COMMENTS)
+        .fetch_one(connection(tx)?)
+        .await?;
+        Ok(CommentResults {
+            changed: count(&row, "changed")?,
+            unchanged: count(&row, "unchanged")?,
+            removed: count(&row, "removed")?,
+        })
+    }
+
     async fn posted_reviews(
         &self,
         tx: &mut Tx,
@@ -124,6 +193,49 @@ impl LessonStore for SqliteStore {
         .await?
         .iter()
         .map(reviews::read)
+        .collect::<Result<_, _>>()?;
+        Ok(Page {
+            items,
+            total: integer(total)?,
+            request: page,
+        })
+    }
+
+    async fn corrections(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<Correction>, StoreError> {
+        const CORRECTIONS: &str = "WITH corrections AS (\
+             SELECT dismissed.id, TRUE AS removed, reviews.number, dismissed.path, \
+             dismissed.body, dismissed.original_body, dismissed.dismissed_at AS corrected_at \
+             FROM dismissed_findings AS dismissed \
+             JOIN reviews ON reviews.id = dismissed.review_id \
+             WHERE dismissed.repository_id = ?1 \
+             UNION ALL \
+             SELECT findings.id, FALSE, reviews.number, findings.path, \
+             findings.body, findings.original_body, reviews.created_at \
+             FROM findings JOIN reviews ON reviews.id = findings.review_id \
+             WHERE reviews.repository_id = ?1 AND reviews.status = 'posted' \
+             AND findings.original_body <> findings.body)";
+        let connection: &mut SqliteConnection = connection(tx)?;
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "{CORRECTIONS} SELECT COUNT(*) FROM corrections"
+        )))
+        .bind(repository_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        let items = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{CORRECTIONS} SELECT * FROM corrections ORDER BY corrected_at, id LIMIT ?2 OFFSET ?3"
+        )))
+        .bind(repository_id)
+        .bind(i64::from(page.per_page()))
+        .bind(integer::<_, i64>(page.offset())?)
+        .fetch_all(connection)
+        .await?
+        .iter()
+        .map(correction)
         .collect::<Result<_, _>>()?;
         Ok(Page {
             items,
@@ -166,6 +278,47 @@ impl LessonStore for SqliteStore {
         Ok(inserted.rows_affected() == 1)
     }
 
+    async fn fix_attempts(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        numbers: &[u64],
+    ) -> Result<Vec<FixAttempt>, StoreError> {
+        sqlx::query(
+            "SELECT number, attempts, attempted_at FROM fix_attempts \
+             WHERE repository_id = ? AND number IN (SELECT value FROM json_each(?))",
+        )
+        .bind(repository_id)
+        .bind(serde_json::json!(numbers).to_string())
+        .fetch_all(connection(tx)?)
+        .await?
+        .iter()
+        .map(fix_attempt)
+        .collect()
+    }
+
+    async fn record_fix_attempt(
+        &self,
+        tx: &mut Tx,
+        repository_id: Uuid,
+        number: u64,
+        failures: u32,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO fix_attempts (repository_id, number, attempts, attempted_at) \
+             VALUES (?, ?, ?, ?) ON CONFLICT (repository_id, number) DO UPDATE SET \
+             attempts = attempts + excluded.attempts, attempted_at = excluded.attempted_at",
+        )
+        .bind(repository_id)
+        .bind(integer::<_, i64>(number)?)
+        .bind(i64::from(failures))
+        .bind(at)
+        .execute(connection(tx)?)
+        .await?;
+        Ok(())
+    }
+
     async fn move_feedback_mark(
         &self,
         tx: &mut Tx,
@@ -182,6 +335,10 @@ impl LessonStore for SqliteStore {
         .await?;
         Ok(())
     }
+}
+
+fn count(row: &SqliteRow, column: &str) -> Result<u64, StoreError> {
+    integer(row.try_get::<i64, _>(column)?)
 }
 
 fn found(rows: u64) -> Result<(), StoreError> {
@@ -233,8 +390,53 @@ fn read(row: &SqliteRow) -> Result<Lesson, StoreError> {
                 })
             })
             .collect::<Result<_, StoreError>>()?,
+        origin: row
+            .try_get::<Option<String>, _>("origin")?
+            .and_then(|name| origin(&name)),
         created_at: row.try_get("created_at")?,
     })
+}
+
+fn correction(row: &SqliteRow) -> Result<Correction, StoreError> {
+    Ok(Correction {
+        finding_id: row.try_get("id")?,
+        kind: if row.try_get("removed")? {
+            CorrectionKind::Removed
+        } else {
+            CorrectionKind::Edited
+        },
+        number: integer(row.try_get::<i64, _>("number")?)?,
+        path: row.try_get("path")?,
+        body: row.try_get("body")?,
+        original_body: row.try_get("original_body")?,
+    })
+}
+
+fn fix_attempt(row: &SqliteRow) -> Result<FixAttempt, StoreError> {
+    Ok(FixAttempt {
+        number: integer(row.try_get::<i64, _>("number")?)?,
+        attempts: integer(row.try_get::<i64, _>("attempts")?)?,
+        attempted_at: row.try_get("attempted_at")?,
+    })
+}
+
+fn origin_name(origin: LessonOrigin) -> &'static str {
+    match origin {
+        LessonOrigin::Document => "document",
+        LessonOrigin::Feedback => "feedback",
+        LessonOrigin::Correction => "correction",
+        LessonOrigin::Fix => "fix",
+    }
+}
+
+fn origin(name: &str) -> Option<LessonOrigin> {
+    match name {
+        "document" => Some(LessonOrigin::Document),
+        "feedback" => Some(LessonOrigin::Feedback),
+        "correction" => Some(LessonOrigin::Correction),
+        "fix" => Some(LessonOrigin::Fix),
+        _ => None,
+    }
 }
 
 fn status_name(status: LessonStatus) -> &'static str {

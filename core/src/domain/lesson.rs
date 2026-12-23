@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use globset::Glob;
 use uuid::Uuid;
@@ -5,6 +7,7 @@ use uuid::Uuid;
 pub const LESSON_TEXT_BYTES: usize = 1_000;
 pub const PROMPT_LESSON_BYTES: usize = 8_000;
 const PATH_GLOB_LENGTH: usize = 200;
+const NOT_HELPING_COMMENTS: u64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LessonStatus {
@@ -21,6 +24,14 @@ pub enum EvidenceSource {
     Review,
     Reaction,
     Commit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LessonOrigin {
+    Document,
+    Feedback,
+    Correction,
+    Fix,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +60,7 @@ pub struct Lesson {
     pub text: String,
     pub path: Option<String>,
     pub evidence: Vec<Evidence>,
+    pub origin: Option<LessonOrigin>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -98,16 +110,48 @@ pub fn path_glob(path: Option<&str>) -> Result<Option<String>, InvalidLesson> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChosenLessons {
     pub texts: Vec<String>,
+    pub ids: Vec<Uuid>,
     pub left_out: usize,
 }
 
-pub fn choose_lessons(lessons: &[Lesson], changed_paths: &[&str]) -> ChosenLessons {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LessonRecord {
+    pub raised: u64,
+    pub changed: u64,
+    pub unchanged: u64,
+    pub removed: u64,
+}
+
+impl LessonRecord {
+    pub fn not_helping(self) -> bool {
+        let against = self.removed + self.unchanged;
+        against >= NOT_HELPING_COMMENTS && against > self.changed
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommentResults {
+    pub changed: u64,
+    pub unchanged: u64,
+    pub removed: u64,
+}
+
+pub fn choose_lessons(
+    lessons: &[Lesson],
+    records: &HashMap<Uuid, LessonRecord>,
+    changed_paths: &[&str],
+) -> ChosenLessons {
     let mut applicable: Vec<&Lesson> = lessons
         .iter()
         .filter(|lesson| lesson.status == LessonStatus::Accepted)
         .filter(|lesson| lesson.applies_to(changed_paths))
         .collect();
-    applicable.sort_by_key(|lesson| lesson.path.is_none());
+    applicable.sort_by_key(|lesson| {
+        let not_helping = records
+            .get(&lesson.id)
+            .is_some_and(|record| record.not_helping());
+        (not_helping, lesson.path.is_none())
+    });
     let mut chosen = ChosenLessons::default();
     let mut room = PROMPT_LESSON_BYTES;
     for lesson in applicable {
@@ -115,11 +159,16 @@ pub fn choose_lessons(lessons: &[Lesson], changed_paths: &[&str]) -> ChosenLesso
             Some(left) => {
                 room = left;
                 chosen.texts.push(lesson.text.clone());
+                chosen.ids.push(lesson.id);
             }
             None => chosen.left_out += 1,
         }
     }
     chosen
+}
+
+pub fn numbered_lesson(sent: &[Uuid], number: Option<usize>) -> Option<Uuid> {
+    sent.get(number?.checked_sub(1)?).copied()
 }
 
 #[cfg(test)]
@@ -134,6 +183,7 @@ mod tests {
             text: text.to_owned(),
             path: path.map(str::to_owned),
             evidence: Vec::new(),
+            origin: None,
             created_at: Utc::now(),
         }
     }
@@ -148,10 +198,74 @@ mod tests {
             lesson(LessonStatus::Accepted, "ui", Some("ui/**")),
         ];
 
-        let chosen = choose_lessons(&lessons, &["core/src/lib.rs"]);
+        let chosen = choose_lessons(&lessons, &HashMap::new(), &["core/src/lib.rs"]);
 
         assert_eq!(chosen.texts, ["core", "general"]);
+        assert_eq!(chosen.ids, [lessons[3].id, lessons[2].id]);
         assert_eq!(chosen.left_out, 0);
+    }
+
+    #[test]
+    fn a_lesson_is_not_helping_from_three_comments_against_it_that_outnumber_the_changed_ones() {
+        let table = [
+            (0, 2, 0, false),
+            (0, 3, 0, true),
+            (0, 0, 3, true),
+            (0, 2, 1, true),
+            (2, 2, 1, true),
+            (3, 2, 1, false),
+            (4, 2, 1, false),
+            (0, 0, 0, false),
+        ];
+
+        for (changed, unchanged, removed, expected) in table {
+            let record = LessonRecord {
+                raised: 20,
+                changed,
+                unchanged,
+                removed,
+            };
+            assert_eq!(record.not_helping(), expected, "{record:?}");
+        }
+    }
+
+    #[test]
+    fn a_lesson_that_is_not_helping_goes_last_and_is_the_one_left_out() {
+        let long = "a".repeat(LESSON_TEXT_BYTES);
+        let fitting = PROMPT_LESSON_BYTES / long.len();
+        let mut lessons = vec![lesson(LessonStatus::Accepted, &long, Some("core/**"))];
+        lessons.extend(vec![
+            lesson(LessonStatus::Accepted, &long, None);
+            fitting - 1
+        ]);
+        let weak = HashMap::from([(
+            lessons[0].id,
+            LessonRecord {
+                removed: 3,
+                ..LessonRecord::default()
+            },
+        )]);
+        let changed_paths = ["core/src/lib.rs"];
+
+        let fits = choose_lessons(&lessons, &weak, &changed_paths);
+        lessons.push(lesson(LessonStatus::Accepted, &long, None));
+        let over = choose_lessons(&lessons, &weak, &changed_paths);
+
+        assert_eq!(fits.ids.len(), fitting);
+        assert_eq!(fits.ids.last(), Some(&lessons[0].id));
+        assert_eq!(over.left_out, 1);
+        assert!(!over.ids.contains(&lessons[0].id));
+    }
+
+    #[test]
+    fn a_lesson_number_counts_the_sent_lessons_from_one_and_nothing_else_names_a_lesson() {
+        let sent = [Uuid::from_u128(1), Uuid::from_u128(2)];
+
+        assert_eq!(numbered_lesson(&sent, Some(1)), Some(sent[0]));
+        assert_eq!(numbered_lesson(&sent, Some(2)), Some(sent[1]));
+        assert_eq!(numbered_lesson(&sent, Some(0)), None);
+        assert_eq!(numbered_lesson(&sent, Some(3)), None);
+        assert_eq!(numbered_lesson(&sent, None), None);
     }
 
     #[test]
@@ -161,7 +275,7 @@ mod tests {
             vec![lesson(LessonStatus::Accepted, &long, None); PROMPT_LESSON_BYTES / long.len()];
         lessons.push(lesson(LessonStatus::Accepted, "core", Some("core/**")));
 
-        let chosen = choose_lessons(&lessons, &["core/src/lib.rs"]);
+        let chosen = choose_lessons(&lessons, &HashMap::new(), &["core/src/lib.rs"]);
 
         assert_eq!(chosen.texts[0], "core");
         assert!(chosen.texts.iter().map(String::len).sum::<usize>() <= PROMPT_LESSON_BYTES);

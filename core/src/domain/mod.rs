@@ -1,5 +1,6 @@
 pub mod anchoring;
 pub mod budget;
+pub mod bug_fix;
 pub mod checks;
 pub mod complexity;
 pub mod finding;

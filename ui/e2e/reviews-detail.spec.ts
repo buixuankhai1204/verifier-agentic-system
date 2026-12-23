@@ -30,6 +30,7 @@ const finding = (id: string, severity: string, line: number, body: string) => ({
   scenario: null,
   body,
   trail: [],
+  lesson: null as string | null,
 });
 
 const findings = pageOf([
@@ -233,4 +234,20 @@ test('a finding without a flow looks as before', async ({ page: browser }) => {
   await expect(browser.getByText('src/session.rs:42')).toBeVisible();
   await expect(browser.getByRole('list', { name: 'Flow' })).toHaveCount(0);
   await capture(browser, 'finding-without-flow');
+});
+
+test('a comment raised by a lesson shows the lesson', async ({ page: browser }) => {
+  await open(browser, {
+    list_findings: pageOf([
+      {
+        ...finding('f1', 'blocker', 42, 'The session is never expired.'),
+        lesson: 'Every session the app creates must have an expiry.',
+      },
+    ]),
+  });
+
+  await expect(
+    browser.getByText('Lesson: Every session the app creates must have an expiry.'),
+  ).toBeVisible();
+  await capture(browser, 'review-comment-lesson');
 });

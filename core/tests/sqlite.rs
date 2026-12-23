@@ -8,6 +8,7 @@ use pr_reviewer_core::domain::complexity::Complexity;
 use pr_reviewer_core::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
+use pr_reviewer_core::domain::lesson::{Evidence, EvidenceSource, Lesson, LessonStatus};
 use pr_reviewer_core::domain::pagination::PageRequest;
 use pr_reviewer_core::domain::provider::ProviderKind;
 use pr_reviewer_core::domain::repository::{Repository, Settings};
@@ -15,6 +16,7 @@ use pr_reviewer_core::domain::review::{
     Coverage, DraftContent, GithubIds, NewReview, Review, ReviewState, ReviewStatus, TokenUsage,
 };
 use pr_reviewer_core::domain::review_step::{NewStep, StepInsert, StepPage};
+use pr_reviewer_core::platform::port::lesson_store::LessonStore;
 use pr_reviewer_core::platform::port::secret_store::{SecretKind, SecretStore};
 use pr_reviewer_core::platform::port::step_log::StepLog;
 use pr_reviewer_core::platform::port::store::{Store, StoreError, Transactor};
@@ -544,6 +546,7 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
             trail_step(TrailRole::Through, "src/b.rs", 7, DiffSide::Right, true),
             trail_step(TrailRole::Breaks, "src/a.rs", 1, DiffSide::Right, false),
         ],
+        lesson_id: Some(Uuid::new_v4()),
     };
     let findings = [
         anchored.clone(),
@@ -557,6 +560,7 @@ async fn findings_are_read_back_in_order_one_page_of_one_review_at_a_time() {
             placement: Placement::Summary,
             scenario: None,
             trail: Vec::new(),
+            lesson_id: None,
             ..anchored.clone()
         },
         Finding {
@@ -1052,4 +1056,239 @@ async fn an_unknown_complexity_in_the_column_is_a_store_error_not_a_panic() {
     let found = store.review(tx.as_mut(), new.id).await;
 
     assert!(matches!(found, Err(StoreError::Failed(message)) if message.contains("extreme")));
+}
+
+const LEARNING_MIGRATION: i64 = 20_261_227_000_000;
+
+#[tokio::test]
+async fn an_install_from_before_learning_reads_its_findings_and_lessons_unchanged() {
+    let database = Database::new();
+    database_before(&database, LEARNING_MIGRATION).await;
+    let (repository_id, review_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let finding = Finding {
+        id: Uuid::new_v4(),
+        review_id,
+        severity: Severity::Nit,
+        verdict: Verdict::Confirmed,
+        location: Some(Location {
+            path: "src/lib.rs".to_owned(),
+            line: 3,
+            side: DiffSide::Right,
+        }),
+        placement: Placement::Line,
+        scenario: Some("When it is empty.".to_owned()),
+        body: "Old.".to_owned(),
+        trail: Vec::new(),
+        lesson_id: None,
+    };
+    let lesson = Lesson {
+        id: Uuid::new_v4(),
+        repository_id,
+        status: LessonStatus::Accepted,
+        text: "Check the empty case.".to_owned(),
+        path: Some("src/**".to_owned()),
+        evidence: vec![Evidence {
+            source: EvidenceSource::ReviewComment,
+            reference: "7".to_owned(),
+            author: Some("octo".to_owned()),
+            excerpt: "Empty input panics.".to_owned(),
+        }],
+        origin: None,
+        created_at: at(0),
+    };
+    let mut old = raw(&database.path()).await;
+    sqlx::query(
+        "INSERT INTO repositories (id, owner, name, branch_pattern, auto_post) \
+         VALUES (?, 'o', 'n', '*', FALSE)",
+    )
+    .bind(repository_id)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO reviews (id, repository_id, number, title, head_sha, created_at, status, \
+         attempts, summary, coverage, input_tokens, output_tokens, served_models) \
+         VALUES (?, ?, 1, 'title', 'abc', '2026-12-21T00:00:00Z', 'draft', 0, '', '{}', 0, 0, '[]')",
+    )
+    .bind(review_id)
+    .bind(repository_id)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO findings (id, review_id, severity, verdict, path, line, side, placement, \
+         scenario, body) \
+         VALUES (?, ?, 'nit', 'confirmed', 'src/lib.rs', 3, 'right', 'line', \
+         'When it is empty.', 'Old.')",
+    )
+    .bind(finding.id)
+    .bind(review_id)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO lessons (id, repository_id, status, text, path, evidence, created_at) \
+         VALUES (?, ?, 'accepted', 'Check the empty case.', 'src/**', \
+         '[{\"source\":\"review_comment\",\"reference\":\"7\",\"author\":\"octo\",\
+         \"excerpt\":\"Empty input panics.\"}]', ?)",
+    )
+    .bind(lesson.id)
+    .bind(repository_id)
+    .bind(lesson.created_at)
+    .execute(&mut old)
+    .await
+    .unwrap();
+    old.close().await.unwrap();
+
+    let store = database.open().await;
+    let mut tx = store.begin().await.unwrap();
+
+    assert_eq!(
+        store.finding(tx.as_mut(), finding.id).await.unwrap(),
+        Some(finding)
+    );
+    assert_eq!(
+        store.lesson(tx.as_mut(), lesson.id).await.unwrap(),
+        Some(lesson)
+    );
+}
+
+async fn columns(connection: &mut SqliteConnection, table: &str) -> Vec<(String, String, bool)> {
+    sqlx::query_as("SELECT name, type, \"notnull\" FROM pragma_table_info(?) ORDER BY cid")
+        .bind(table)
+        .fetch_all(connection)
+        .await
+        .unwrap()
+}
+
+async fn indexes(connection: &mut SqliteConnection, table: &str) -> Vec<(bool, String)> {
+    sqlx::query_as(
+        "SELECT i.\"unique\", (SELECT group_concat(name) FROM pragma_index_info(i.name)) \
+         FROM pragma_index_list(?) AS i ORDER BY 2",
+    )
+    .bind(table)
+    .fetch_all(connection)
+    .await
+    .unwrap()
+}
+
+fn column(name: &str, kind: &str, required: bool) -> (String, String, bool) {
+    (name.to_owned(), kind.to_owned(), required)
+}
+
+#[tokio::test]
+async fn the_schema_holds_removed_comments_and_fix_attempts_with_their_indexes() {
+    let database = Database::new();
+    database.open().await;
+    let mut connection = raw(&database.path()).await;
+
+    assert_eq!(
+        columns(&mut connection, "dismissed_findings").await,
+        [
+            column("id", "BLOB", true),
+            column("repository_id", "BLOB", true),
+            column("review_id", "BLOB", true),
+            column("severity", "TEXT", true),
+            column("path", "TEXT", false),
+            column("line", "INTEGER", false),
+            column("body", "TEXT", true),
+            column("original_body", "TEXT", false),
+            column("lesson_id", "BLOB", false),
+            column("dismissed_at", "TEXT", true),
+        ]
+    );
+    assert_eq!(
+        columns(&mut connection, "fix_attempts").await,
+        [
+            column("repository_id", "BLOB", true),
+            column("number", "INTEGER", true),
+            column("attempts", "INTEGER", true),
+            column("attempted_at", "TEXT", true),
+        ]
+    );
+    let dismissed = indexes(&mut connection, "dismissed_findings").await;
+    assert!(dismissed.contains(&(false, "repository_id,dismissed_at".to_owned())));
+    assert!(dismissed.contains(&(false, "lesson_id".to_owned())));
+    assert_eq!(
+        indexes(&mut connection, "fix_attempts").await,
+        [(true, "repository_id,number".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn the_learning_columns_on_older_tables_are_optional_and_findings_are_indexed_by_lesson() {
+    let database = Database::new();
+    database.open().await;
+    let mut connection = raw(&database.path()).await;
+
+    for (table, name, kind) in [
+        ("reviews", "outcome_checked_at", "TEXT"),
+        ("reviews", "outcome_settled_at", "TEXT"),
+        ("findings", "original_body", "TEXT"),
+        ("findings", "lesson_id", "BLOB"),
+        ("findings", "outcome", "TEXT"),
+        ("findings", "outcome_at", "TEXT"),
+        ("lessons", "origin", "TEXT"),
+    ] {
+        let found = columns(&mut connection, table).await;
+        assert!(
+            found.contains(&column(name, kind, false)),
+            "{table}.{name}: {found:?}"
+        );
+    }
+    assert!(
+        indexes(&mut connection, "findings")
+            .await
+            .contains(&(false, "lesson_id".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_lesson_named_by_a_finding_and_a_removed_comment_can_still_be_deleted() {
+    let database = Database::new();
+    let store = database.open().await;
+    let repository = watched(&store).await;
+    let review = queued(&repository, 1, at(0));
+    add(&store, &review).await;
+    let lesson = Lesson {
+        id: Uuid::new_v4(),
+        repository_id: repository.id,
+        status: LessonStatus::Accepted,
+        text: "Check the empty case.".to_owned(),
+        path: None,
+        evidence: Vec::new(),
+        origin: None,
+        created_at: at(0),
+    };
+    let mut tx = store.begin().await.unwrap();
+    store.insert_lesson(tx.as_mut(), &lesson).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut connection = raw(&database.path()).await;
+    sqlx::query(
+        "INSERT INTO findings (id, review_id, severity, verdict, placement, body, lesson_id) \
+         VALUES (?, ?, 'nit', 'confirmed', 'summary', 'Body.', ?)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(review.id)
+    .bind(lesson.id)
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dismissed_findings (id, repository_id, review_id, severity, body, \
+         lesson_id, dismissed_at) VALUES (?, ?, ?, 'nit', 'Body.', ?, ?)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(repository.id)
+    .bind(review.id)
+    .bind(lesson.id)
+    .bind(at(0))
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+
+    store.delete_lesson(tx.as_mut(), lesson.id).await.unwrap();
+    tx.commit().await.unwrap();
 }

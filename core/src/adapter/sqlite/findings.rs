@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -8,7 +9,7 @@ use crate::domain::finding::{
     DiffSide, Finding, Location, Placement, Severity, TrailRole, TrailStep, Verdict,
 };
 use crate::domain::pagination::{Page, PageRequest};
-use crate::platform::port::store::StoreError;
+use crate::platform::port::store::{CommentOutcome, StoreError};
 
 #[derive(Serialize, Deserialize)]
 struct StoredStep {
@@ -31,8 +32,8 @@ pub(super) async fn insert(
         let location = finding.location.as_ref();
         sqlx::query(
             "INSERT INTO findings (id, review_id, severity, verdict, rejection_reason, path, \
-             line, side, placement, scenario, body, trail) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             line, side, placement, scenario, body, trail, lesson_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(finding.id)
         .bind(finding.review_id)
@@ -46,6 +47,7 @@ pub(super) async fn insert(
         .bind(finding.scenario.as_deref())
         .bind(finding.body.as_str())
         .bind(stored_trail(&finding.trail)?)
+        .bind(finding.lesson_id)
         .execute(&mut *connection)
         .await?;
     }
@@ -96,20 +98,58 @@ pub(super) async fn update_body(
     id: Uuid,
     body: &str,
 ) -> Result<(), StoreError> {
-    let updated = sqlx::query("UPDATE findings SET body = ? WHERE id = ?")
-        .bind(body)
-        .bind(id)
-        .execute(connection)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE findings SET original_body = COALESCE(original_body, CASE WHEN body <> ?1 THEN body END), \
+         body = ?1 WHERE id = ?2",
+    )
+    .bind(body)
+    .bind(id)
+    .execute(connection)
+    .await?;
     changed(updated.rows_affected())
 }
 
-pub(super) async fn delete(connection: &mut SqliteConnection, id: Uuid) -> Result<(), StoreError> {
+pub(super) async fn dismiss(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO dismissed_findings (id, repository_id, review_id, severity, path, line, \
+         body, original_body, lesson_id, dismissed_at) \
+         SELECT findings.id, reviews.repository_id, findings.review_id, findings.severity, \
+         findings.path, findings.line, findings.body, findings.original_body, \
+         findings.lesson_id, ?2 FROM findings JOIN reviews ON reviews.id = findings.review_id \
+         WHERE findings.id = ?1",
+    )
+    .bind(id)
+    .bind(at)
+    .execute(&mut *connection)
+    .await?;
     let deleted = sqlx::query("DELETE FROM findings WHERE id = ?")
         .bind(id)
         .execute(connection)
         .await?;
     changed(deleted.rows_affected())
+}
+
+pub(super) async fn record_outcome(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+    outcome: CommentOutcome,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let outcome = match outcome {
+        CommentOutcome::Changed => "changed",
+        CommentOutcome::Unchanged => "unchanged",
+    };
+    sqlx::query("UPDATE findings SET outcome = ?, outcome_at = ? WHERE id = ? AND outcome IS NULL")
+        .bind(outcome)
+        .bind(at)
+        .bind(id)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 fn changed(rows: u64) -> Result<(), StoreError> {
@@ -145,6 +185,7 @@ fn read(row: &SqliteRow) -> Result<Finding, StoreError> {
         scenario: row.try_get("scenario")?,
         body: row.try_get("body")?,
         trail: trail(row.try_get("trail")?)?,
+        lesson_id: row.try_get("lesson_id")?,
     })
 }
 

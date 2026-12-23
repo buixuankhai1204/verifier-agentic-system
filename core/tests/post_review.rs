@@ -103,6 +103,7 @@ impl Respond for FakeGitHub {
             }
             ("GET", "/repos/acme/widgets/pulls/7") => ok(json!({
                 "number": 7, "title": "Add widgets", "body": null, "user": null,
+                "state": "open",
                 "head": {"ref": "task/1", "sha": pull.head, "repo": null},
                 "base": {"ref": "main", "sha": HEAD, "repo": null},
                 "draft": false,
@@ -186,6 +187,7 @@ impl App {
         EditComment {
             transactor: self.store.clone(),
             store: self.store.clone(),
+            lessons: self.store.clone(),
         }
     }
 
@@ -263,6 +265,7 @@ fn finding(placement: Placement, path: &str, body: &str) -> Finding {
         scenario: Some("an empty list".to_owned()),
         body: body.to_owned(),
         trail: Vec::new(),
+        lesson_id: None,
     }
 }
 

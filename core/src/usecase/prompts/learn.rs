@@ -16,9 +16,21 @@ pub const FIRST: &str = "\
 These are the project's own documents. Propose the few lessons a reviewer most needs from them.";
 
 pub const FEEDBACK: &str = "\
-These are replies, reactions, comments and commits from people with write access on pull \
-requests this app reviewed. `on_app_comment` marks what answers one of the app's own comments. \
-Propose lessons only where the feedback shows how this project wants to be reviewed.";
+These are the user's corrections to this app's review comments, and replies, reactions, \
+comments and commits from people with write access on pull requests this app reviewed. An item \
+with `correction` is the user's own act: `removed` means the user rejected the comment in \
+`text`, and `edited` means the user reworded it into `text`. `model_text`, where present, is \
+what the model first wrote. `on_app_comment` marks what answers one of the app's own comments. \
+Propose lessons only where the feedback or a correction shows how this project wants to be \
+reviewed.";
+
+pub const FIX: &str = "\
+This is one merged pull request that fixed a bug. `files` is its diff, where `cut` marks a \
+patch that is shortened or missing and `files_left_out` counts files not listed. `title`, \
+`description`, \
+`comments` and `commits`, where present, are from people with write access. Propose at most one \
+lesson saying what went wrong and how a reviewer spots the same mistake in another change. \
+Return no lesson if a reviewer could not spot it.";
 
 pub fn schema() -> Value {
     json!({

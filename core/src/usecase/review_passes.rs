@@ -261,6 +261,8 @@ struct Suspect {
     caused_by: Option<Place>,
     scenario: Option<String>,
     body: String,
+    #[serde(default, skip_serializing)]
+    lesson: Option<i64>,
 }
 
 impl Suspect {
@@ -271,6 +273,7 @@ impl Suspect {
             scenario: self.scenario,
             body: self.body,
             trail: Vec::new(),
+            lesson: self.lesson.and_then(|number| usize::try_from(number).ok()),
         }
     }
 }
@@ -489,10 +492,12 @@ fn join(
                 continue;
             };
             let mut places = Vec::new();
+            let mut lesson = None;
             for &(_, id) in repeats {
                 let Some(repeat) = take(checked, id) else {
                     continue;
                 };
+                lesson = lesson.or(repeat.suspect.lesson);
                 let mut candidate = repeat.suspect.into_candidate();
                 candidate.location = trail_location(&repeat.trail, diffs);
                 rejected.push(DroppedCandidate {
@@ -507,6 +512,7 @@ fn join(
                 .find(|finding| finding.id == kept)
             {
                 add_places(&mut finding.trail, places);
+                finding.suspect.lesson = finding.suspect.lesson.or(lesson);
             }
         }
     }
@@ -2531,6 +2537,55 @@ mod tests {
                 judged(2, vec![at("cause", 1), at("fix", 3)]),
             ],
         )
+    }
+
+    fn naming(body: &str, lesson: i64) -> Value {
+        let mut suspect = suspect(body);
+        suspect["lesson"] = json!(lesson);
+        suspect
+    }
+
+    async fn lesson_after_merging(hunted: Vec<Value>) -> Vec<Option<usize>> {
+        let verdicts = (1..=hunted.len())
+            .map(|id| judged(id, vec![at("cause", 1)]))
+            .collect();
+        let group: Vec<usize> = (1..=hunted.len()).collect();
+        let outcome = joined(&merging(hunted, verdicts, grouping(json!([group])))).await;
+        outcome.findings.iter().map(|found| found.lesson).collect()
+    }
+
+    #[tokio::test]
+    async fn a_merged_finding_keeps_its_own_lesson_or_takes_the_first_one_a_repeat_names() {
+        let unnamed = || suspect("panics");
+
+        assert_eq!(
+            lesson_after_merging(vec![naming("panics", 1), naming("again", 2)]).await,
+            [Some(1)]
+        );
+        assert_eq!(
+            lesson_after_merging(vec![
+                unnamed(),
+                suspect("again"),
+                naming("and again", 2),
+                naming("once more", 3),
+            ])
+            .await,
+            [Some(2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lesson_number_stays_with_a_refuted_candidate_and_a_negative_one_names_nothing() {
+        let model = merging(
+            vec![naming("panics", -1), naming("is slow", 2)],
+            vec![judged(1, vec![at("cause", 1)]), verdict(2, false)],
+            grouping(json!([])),
+        );
+
+        let outcome = joined(&model).await;
+
+        assert_eq!(outcome.findings[0].lesson, None);
+        assert_eq!(outcome.rejected[0].candidate.lesson, Some(2));
     }
 
     #[tokio::test]

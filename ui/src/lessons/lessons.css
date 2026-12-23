@@ -53,6 +53,8 @@
   gap: var(--space-2);
 }
 
-.lessons .ui-chip {
-  justify-self: start;
+.lessons .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }

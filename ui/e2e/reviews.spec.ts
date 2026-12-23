@@ -30,6 +30,7 @@ const comment = {
   scenario: 'A stolen cookie works forever.',
   body: 'The session is never expired.',
   trail: [],
+  lesson: null,
 };
 
 const rejected = {
@@ -204,7 +205,7 @@ test('long review text does not scroll sideways at 375 px', async ({ page: brows
   const long = 'a'.repeat(200);
   await open(browser, {
     list_reviews: page([{ ...review, title: long, filesRead: [long] }]),
-    list_findings: page([{ ...comment, path: long, body: long }]),
+    list_findings: page([{ ...comment, path: long, body: long, lesson: long }]),
   });
 
   await browser.getByRole('button', { name: 'Show details' }).click();
@@ -353,4 +354,14 @@ test('a failed review can be queued again', async ({ page: browser }) => {
   await expect(browser.getByText('Queued for review.')).toBeVisible();
   await expect(browser.getByRole('button', { name: 'Review now' })).toHaveCount(1);
   await capture(browser, 'scan-review-now');
+});
+
+test('a failed outcome read is shown in the scan status', async ({ page: browser }) => {
+  const error = 'what became of the comments on #12 could not be read: GitHub could not be reached';
+  await open(browser, scanning([scanned('a'), scanned('w', { error })]));
+
+  await expect(browser.getByRole('listitem', { name: 'acme/web' })).toContainText(
+    'what became of the comments on #12 could not be read',
+  );
+  await capture(browser, 'scan-outcome-failed');
 });
