@@ -1311,15 +1311,38 @@ async fn large_patches_and_bodies_are_clipped_and_leave_the_rest_of_the_material
     let fix = &material["items"][0];
     assert_eq!(fix["description"].as_str().unwrap().len(), BODY_BYTES);
     assert_eq!(fix["files"][0]["patch"].as_str().unwrap().len(), FILE_BYTES);
-    let paths: Vec<&str> = fix["files"]
-        .as_array()
-        .unwrap()
+    let files = fix["files"].as_array().unwrap();
+    let paths: Vec<&str> = files
         .iter()
         .map(|file| file["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, ["a", "b", "c", "small"]);
+    assert_eq!(paths, ["a", "b", "c", "d", "small"]);
+    assert_eq!(files[4]["patch"], "p".repeat(10));
+    assert_eq!(files[4]["cut"], false);
+    assert!(files[..4].iter().all(|file| file["cut"] == true));
+    let last = files[3]["patch"].as_str().unwrap().len();
+    assert!(last > 0 && last < FILE_BYTES, "{last}");
+    assert_eq!(fix.get("files_left_out"), None);
     assert_eq!(fix["comments"].as_array().unwrap().len(), 2);
     assert!(fix.to_string().len() <= MATERIAL_BYTES + 100);
+}
+
+#[tokio::test]
+async fn a_patch_with_no_room_keeps_its_path_and_files_past_the_listing_are_counted() {
+    let (world, hub) = World::fixing(vec![bug_fix(5, "fix totals", "owner")]);
+    *hub.files.lock().unwrap() = (0..3_000)
+        .map(|number| changed(&format!("src/file_{number}.rs"), "+a\n"))
+        .collect();
+
+    world.run(day(12)).await.unwrap();
+
+    let fix = world.material(0)["items"][0].clone();
+    let files = fix["files"].as_array().unwrap();
+    let left_out = fix["files_left_out"].as_u64().unwrap() as usize;
+    assert!(left_out > 0);
+    assert_eq!(files.len() + left_out, 3_000);
+    let last = files.last().unwrap();
+    assert_eq!((&last["patch"], &last["cut"]), (&Value::Null, &json!(true)));
 }
 
 #[tokio::test]

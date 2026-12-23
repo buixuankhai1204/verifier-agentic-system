@@ -986,12 +986,12 @@ fn fixed(
     let messages = fitting(messages.into_iter(), &mut words);
     material["comments"] = json!(comments);
     material["commits"] = json!(messages);
-    let mut room = MATERIAL_BYTES.saturating_sub(material.to_string().len());
-    let diff = files.iter().map(|file| {
-        let patch = file.patch.as_deref().map(|patch| clip(patch, FILE_BYTES));
-        json!({ "path": file.path, "status": file.status, "patch": patch })
-    });
-    material["files"] = json!(fitting(diff, &mut room));
+    let room = MATERIAL_BYTES.saturating_sub(material.to_string().len());
+    let (diff, left_out) = diff_within(files, room);
+    material["files"] = json!(diff);
+    if left_out > 0 {
+        material["files_left_out"] = json!(left_out);
+    }
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let (author, excerpt) = match &pull.author {
         Some(author) if trusted => (Some(author.login.clone()), pull.title.clone()),
@@ -1008,6 +1008,53 @@ fn fixed(
         },
         material,
     }
+}
+
+fn diff_within(files: &[ChangedFile], mut room: usize) -> (Vec<Value>, usize) {
+    let mut listed = Vec::new();
+    for file in files {
+        let entry = json!({
+            "path": file.path,
+            "status": file.status,
+            "patch": null,
+            "cut": file.patch.is_some(),
+        });
+        if let Some(left) = room.checked_sub(entry.to_string().len()) {
+            room = left;
+            listed.push((entry, file.patch.as_deref()));
+        }
+    }
+    let mut smallest_first: Vec<_> = listed
+        .iter_mut()
+        .filter_map(|(entry, patch)| patch.map(|patch| (entry, patch)))
+        .collect();
+    smallest_first.sort_by_key(|(_, patch)| patch.len());
+    for (entry, patch) in smallest_first {
+        let Some(part) = clipped_to_fit(patch, room) else {
+            continue;
+        };
+        room -= json!(part).to_string().len();
+        entry["cut"] = json!(part.len() < patch.len());
+        entry["patch"] = json!(part);
+    }
+    let left_out = files.len() - listed.len();
+    (
+        listed.into_iter().map(|(entry, _)| entry).collect(),
+        left_out,
+    )
+}
+
+fn clipped_to_fit(patch: &str, room: usize) -> Option<String> {
+    let mut bytes = patch.len().min(FILE_BYTES);
+    while bytes > 0 {
+        let part = clip(patch, bytes);
+        let size = json!(part).to_string().len();
+        if size <= room {
+            return Some(part);
+        }
+        bytes = bytes * room / size;
+    }
+    None
 }
 
 fn fitting(values: impl Iterator<Item = Value>, room: &mut usize) -> Vec<Value> {
