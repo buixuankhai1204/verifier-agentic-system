@@ -2,12 +2,12 @@
 id: 119-self-learning-from-outcomes
 title: Learn from solved problems and past mistakes
 issue: 119
-status: in-review
+status: running
 merge_policy: auto
 services: [pr-reviewer]
-approved_by:
-approved_at:
-approved_spec_sha:
+approved_by: buixuankhai1204
+approved_at: 2026-12-23T07:00:17Z
+approved_spec_sha: fc8c345473c99acd8015aa82ee944e80011bc24d
 ---
 
 # Learn from solved problems and past mistakes
