@@ -65,6 +65,8 @@ Copy `${CLAUDE_SKILL_DIR}/templates/design.md` and follow the `sequence-diagrams
   reaper. Each under `### D<n> — <flow>`.
 - Existing behaviour is drawn exactly as the code does it; new behaviour is what the tasks
   will build.
+- Each command in the Changes table gets its own call and transaction. Draw inside a transaction
+  everything that runs in it, and draw what a refused write or one failing item in a loop does.
 - Fill every section that applies; delete a section only when it truly does not apply (say so
   in one line instead of leaving it empty).
 - Run `python3 scripts/check-diagrams.py docs/epics/<id>/design.md`. It must report no errors.

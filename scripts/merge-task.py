@@ -30,7 +30,8 @@ def run(*cmd, check=True):
 def load_reports(directory):
     reports = {}
     for path in sorted(Path(directory).glob("*.json")):
-        reports[path.stem] = json.loads(path.read_text())
+        lines = path.read_text().splitlines()
+        reports[path.stem] = json.loads("\n".join(line for line in lines if not line.startswith("```")))
     ordered = {name: reports.pop(name) for name in ORDER if name in reports}
     ordered.update(reports)
     return ordered
